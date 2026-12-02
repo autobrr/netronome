@@ -31,7 +31,7 @@ func speedTestTimeout(cfg config.SpeedTestConfig, opts *types.TestOptions) time.
 	switch {
 	case opts.UseLibrespeed:
 		return time.Duration(cfg.Librespeed.Timeout) * time.Second
-	case opts.UseIperf:
+	case opts.UseIperf && opts.ServerHost != "":
 		perTest := time.Duration(cfg.IPerf.Timeout) * time.Second
 		ping := time.Duration(cfg.IPerf.Ping.Timeout) * time.Second
 		return max(general, ping+2*perTest+iperfPauseBetweenTests+iperfTimeoutSlack)

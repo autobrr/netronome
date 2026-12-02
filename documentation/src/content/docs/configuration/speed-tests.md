@@ -15,7 +15,7 @@ You select the provider and the server in the web interface. The keys on this pa
 
 ## Speedtest.net
 
-- `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test. For a Speedtest.net test that you start in the web interface, it is also the time limit for the full test.
+- `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test.
 - `speedtest.connections` (default `0`): The maximum number of parallel connections for the download test and the upload test.
 
 Each key also has an environment variable. See [Environment variables](/reference/environment-variables/).

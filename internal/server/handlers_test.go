@@ -74,8 +74,9 @@ func TestSpeedTestTimeout(t *testing.T) {
 	}{
 		{name: "speedtest.net", cfg: cfg, want: 30 * time.Second},
 		{name: "librespeed", cfg: cfg, opts: types.TestOptions{UseLibrespeed: true}, want: 60 * time.Second},
-		{name: "iperf", cfg: cfg, opts: types.TestOptions{UseIperf: true}, want: 137 * time.Second},
-		{name: "iperf keeps larger general timeout", cfg: largeGeneral, opts: types.TestOptions{UseIperf: true}, want: 300 * time.Second},
+		{name: "iperf", cfg: cfg, opts: types.TestOptions{UseIperf: true, ServerHost: "iperf.example"}, want: 137 * time.Second},
+		{name: "iperf keeps larger general timeout", cfg: largeGeneral, opts: types.TestOptions{UseIperf: true, ServerHost: "iperf.example"}, want: 300 * time.Second},
+		{name: "iperf without host runs speedtest.net", cfg: cfg, opts: types.TestOptions{UseIperf: true}, want: 30 * time.Second},
 	}
 
 	for _, tt := range tests {
