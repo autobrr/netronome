@@ -918,7 +918,7 @@ func TestResolveServerURL(t *testing.T) {
 	}
 }
 
-func TestRunTestSupportsServersRejectingLibraryUserAgent(t *testing.T) {
+func TestRunTestKeepsCompatibleUserAgentAfterOtherClientConstruction(t *testing.T) {
 	var rejected atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.UserAgent(), "showwin/speedtest-go") || strings.HasPrefix(r.UserAgent(), "Go-http-client/") {
@@ -938,6 +938,7 @@ func TestRunTestSupportsServersRejectingLibraryUserAgent(t *testing.T) {
 	}))
 	defer server.Close()
 	runner := NewSpeedtestNetRunner(config.SpeedTestConfig{Timeout: 5, Connections: 1}, &memoryServerCatalogueStore{})
+	st.New()
 	runner.listServers = func(_ context.Context, client *st.Speedtest) (st.Servers, error) {
 		client.SetCaptureTime(300 * time.Millisecond)
 		client.SetRateCaptureFrequency(20 * time.Millisecond)
