@@ -30,6 +30,8 @@ import (
 )
 
 const (
+	// Some servers reject the library default: https://github.com/showwin/speedtest-go/issues/182.
+	speedtestUserAgent = "Mozilla/5.0 (compatible; Netronome; +https://netrono.me)"
 	// serverCatalogueFetchTimeout bounds each upstream server discovery request.
 	serverCatalogueFetchTimeout     = 30 * time.Second
 	serverCatalogueStoreTimeout     = 30 * time.Second
@@ -240,6 +242,7 @@ func resolveServerURL(ctx context.Context, client *http.Client, server *st.Serve
 	if err != nil {
 		return
 	}
+	req.Header.Set("User-Agent", speedtestUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		resp, err = client.Do(req)

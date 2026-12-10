@@ -633,7 +633,7 @@ type speedtestNetClient struct {
 
 func newSpeedtestNetClient(connections int, configureTransport func(*http.Transport)) *speedtestNetClient {
 	httpClient := &http.Client{}
-	userConfig := &st.UserConfig{UserAgent: st.DefaultUserAgent, MaxConnections: connections}
+	userConfig := &st.UserConfig{UserAgent: speedtestUserAgent, MaxConnections: connections}
 	library := &st.Speedtest{Manager: st.NewDataManager()}
 	st.WithDoer(httpClient)(library)
 	st.WithUserConfig(userConfig)(library)
