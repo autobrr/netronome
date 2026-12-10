@@ -67,7 +67,14 @@ Netronome gets the public server list from LibreSpeed.org. If the list does not 
 
 Some Speedtest.net servers reject the library's default User-Agent header, which identifies the HTTP client. These servers can return HTTP 500 without data.
 
-Netronome uses a browser-compatible header that identifies Netronome for server discovery, redirects, latency, downloads, and uploads. Update Netronome to get this behavior.
+Netronome uses a browser-compatible header that identifies Netronome. The test client uses this header to:
+
+- Resolve server redirects.
+- Measure latency.
+- Download test data.
+- Upload test data.
+
+Server catalogue discovery keeps the library's default header. Update Netronome to get the test client change.
 
 If tests still return no data, select a different speed test server. Make sure that your DNS filter permits that server's hostname.
 

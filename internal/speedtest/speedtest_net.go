@@ -77,7 +77,10 @@ type serverFetcher func(context.Context, *ServerLocation) ([]ServerResponse, *Se
 // NewSpeedtestNetRunner creates a runner whose server catalogue is backed by store.
 func NewSpeedtestNetRunner(cfg config.SpeedTestConfig, store serverCatalogueStore) *SpeedtestNetRunner {
 	runner := &SpeedtestNetRunner{
-		baseClient:      st.New(st.WithUserConfig(&st.UserConfig{UserAgent: speedtestUserAgent})),
+		baseClient: st.New(
+			st.WithDoer(&http.Client{}),
+			st.WithUserConfig(&st.UserConfig{UserAgent: speedtestUserAgent}),
+		),
 		listServers:     fetchSpeedtestNetServers,
 		config:          cfg,
 		catalogueStore:  store,
