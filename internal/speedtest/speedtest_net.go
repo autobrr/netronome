@@ -30,6 +30,8 @@ import (
 )
 
 const (
+	// Some servers reject the library default: https://github.com/showwin/speedtest-go/issues/182.
+	speedtestUserAgent = "Mozilla/5.0 (compatible; Netronome; +https://netrono.me)"
 	// serverCatalogueFetchTimeout bounds each upstream server discovery request.
 	serverCatalogueFetchTimeout     = 30 * time.Second
 	serverCatalogueStoreTimeout     = 30 * time.Second
@@ -75,7 +77,7 @@ type serverFetcher func(context.Context, *ServerLocation) ([]ServerResponse, *Se
 // NewSpeedtestNetRunner creates a runner whose server catalogue is backed by store.
 func NewSpeedtestNetRunner(cfg config.SpeedTestConfig, store serverCatalogueStore) *SpeedtestNetRunner {
 	runner := &SpeedtestNetRunner{
-		baseClient:      st.New(),
+		baseClient:      st.New(st.WithUserConfig(&st.UserConfig{UserAgent: speedtestUserAgent})),
 		listServers:     fetchSpeedtestNetServers,
 		config:          cfg,
 		catalogueStore:  store,
@@ -396,6 +398,7 @@ func resolveServerURL(ctx context.Context, server *st.Server) {
 	if err != nil {
 		return
 	}
+	req.Header.Set("User-Agent", speedtestUserAgent)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		log.Debug().Err(err).Str("url", server.URL).Msg("Failed to resolve speedtest server URL")

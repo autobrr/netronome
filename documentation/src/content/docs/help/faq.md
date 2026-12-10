@@ -63,6 +63,14 @@ The program is not in the `PATH` of the user that runs Netronome. Install it, an
 
 Netronome gets the public server list from LibreSpeed.org. If the list does not load, make sure that the server can connect to the internet. You can also add your own servers in `librespeed-servers.json` in the same folder as `config.toml`. See [Speed tests](/configuration/speed-tests/).
 
+### Speedtest.net shows zero speed, but latency works
+
+Some Speedtest.net servers reject the library's default User-Agent header, which identifies the HTTP client. These servers can return HTTP 500 without data.
+
+Netronome uses a browser-compatible header that identifies Netronome for server discovery, redirects, latency, downloads, and uploads. Update Netronome to get this behavior.
+
+If tests still return no data, select a different speed test server. Make sure that your DNS filter permits that server's hostname.
+
 ### Speed tests are slower than expected
 
 1. Test to a server that is near you.
