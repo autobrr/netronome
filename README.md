@@ -14,6 +14,8 @@
 
 Netronome tests your network speed with Speedtest.net, iperf3, or LibreSpeed. It also traces routes and watches packet loss and DNS resolvers. Agents on your servers send it system and bandwidth data. When a value goes past a limit, you get a notification. One binary holds the server, the web interface, and the agent.
 
+Speedtest.net tests use a browser-compatible User-Agent header that identifies Netronome. This prevents empty results from servers that reject the test library's default header. Server catalogue discovery keeps the library's default header.
+
 ## Documentation
 
 The documentation is at [netrono.me](https://netrono.me):

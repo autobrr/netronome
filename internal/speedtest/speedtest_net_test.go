@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -884,9 +886,16 @@ func TestGlobalServersFetchSurvivesCallerCancellation(t *testing.T) {
 }
 
 func TestResolveServerURL(t *testing.T) {
+	previousClient := http.DefaultClient
+	http.DefaultClient = &http.Client{}
+	t.Cleanup(func() { http.DefaultClient = previousClient })
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer target.Close()
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.UserAgent(), "Go-http-client/") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
 	}))
 	defer redirector.Close()
@@ -907,6 +916,41 @@ func TestResolveServerURL(t *testing.T) {
 			assert.Equal(t, tt.want, server.URL)
 		})
 	}
+}
+
+func TestRunTestKeepsCompatibleUserAgentAfterOtherClientConstruction(t *testing.T) {
+	var rejected atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.UserAgent(), "showwin/speedtest-go") || strings.HasPrefix(r.UserAgent(), "Go-http-client/") {
+			rejected.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Method == http.MethodPost {
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		_, _ = w.Write([]byte(strings.Repeat("test data", 256)))
+	}))
+	defer server.Close()
+	runner := NewSpeedtestNetRunner(config.SpeedTestConfig{Timeout: 5, Connections: 1}, &memoryServerCatalogueStore{})
+	st.New()
+	runner.listServers = func(_ context.Context, client *st.Speedtest) (st.Servers, error) {
+		client.SetCaptureTime(300 * time.Millisecond)
+		client.SetRateCaptureFrequency(20 * time.Millisecond)
+		selected, err := client.CustomServer(server.URL)
+		return st.Servers{selected}, err
+	}
+
+	result, err := runner.RunTest(t.Context(), &types.TestOptions{EnableDownload: true, EnableUpload: true})
+	require.NoError(t, err)
+	assert.Greater(t, result.DownloadSpeed, 0.0)
+	assert.Greater(t, result.UploadSpeed, 0.0)
+	assert.Zero(t, rejected.Load())
 }
 
 func TestRunTestGivesOverlappingTestsSeparateClients(t *testing.T) {
