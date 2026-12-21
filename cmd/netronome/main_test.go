@@ -4,7 +4,6 @@
 package main
 
 import (
-	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/autobrr/netronome/internal/config"
+	"github.com/autobrr/netronome/internal/database"
 )
 
 // A config file that does not decode must stop the agent. It must not start on
@@ -50,17 +50,21 @@ func setStdin(t *testing.T, input string) {
 }
 
 // Without a config file, serve keeps its database in the working directory.
-// create-user must use that database. A config file that the command writes
-// moves the database of the server to the directory of that file.
-func TestCreateUserUsesServerDatabaseWithoutConfig(t *testing.T) {
+// The account commands must use that database. A config file that a command
+// writes moves the database of the server to the directory of that file.
+func TestAccountCommandsUseServerDatabaseWithoutConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("NETRONOME__DB_TYPE", "")
+	t.Setenv("NETRONOME__DB_PATH", "")
 	t.Chdir(dir)
 	setConfigPath(t, "")
-	setStdin(t, "test-password\n")
 
+	setStdin(t, "first-password\n")
 	require.NoError(t, createUser(createUserCmd, []string{"admin"}))
+	setStdin(t, "second-password\n")
+	require.NoError(t, changePassword(changePasswordCmd, []string{"admin"}))
 
 	for _, path := range config.DefaultConfigPaths() {
 		require.NoFileExists(t, path)
@@ -68,13 +72,12 @@ func TestCreateUserUsesServerDatabaseWithoutConfig(t *testing.T) {
 
 	cfg, err := config.Load("")
 	require.NoError(t, err)
-	db, err := sql.Open("sqlite", filepath.Join(dir, cfg.Database.Path))
-	require.NoError(t, err)
+	db := database.New(cfg.Database)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	var users int
-	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM users WHERE username = ?", "admin").Scan(&users))
-	require.Equal(t, 1, users)
+	user, err := db.GetUserByUsername(t.Context(), "admin")
+	require.NoError(t, err)
+	require.True(t, db.ValidatePassword(user, "second-password"))
 }
 
 func TestAccountCommandsDoNotWriteMissingConfig(t *testing.T) {
