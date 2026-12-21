@@ -8,6 +8,7 @@ import { motion } from "motion/react";
 import { useAuth } from "@/context/auth";
 import { checkRegistrationStatus } from "@/api/auth";
 import { router } from "@/routes";
+import { canRegister } from "@/utils/registration";
 import logo from "@/assets/logo_small.png";
 import { Footer } from "@/components/Footer";
 import {
@@ -32,7 +33,11 @@ export default function Register() {
 
   useEffect(() => {
     checkRegistrationStatus()
-      .then((allowed) => !allowed && router.navigate({ to: "/login" }))
+      .then((status) => {
+        if (!canRegister(status)) {
+          router.navigate({ to: "/login" });
+        }
+      })
       .catch(() => router.navigate({ to: "/login" }))
       .finally(() => setIsLoading(false));
   }, []);

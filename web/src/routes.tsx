@@ -14,6 +14,7 @@ import Main from "@/components/Main";
 import Login from "@/components/auth/Login";
 import Register from "@/components/auth/Register";
 import { useAuth } from "@/context/auth";
+import { canRegister } from "@/utils/registration";
 import { useEffect } from "react";
 
 // Protected route wrapper component
@@ -58,8 +59,8 @@ function AuthRoute() {
       if (location === "/register") {
         try {
           const status = await checkRegistrationStatus();
-          if (status.hasUsers) {
-            console.log("Users exist, redirecting to login...");
+          if (!canRegister(status)) {
+            console.log("Registration is closed, redirecting to login...");
             navigate({ to: "/login" });
           }
         } catch (err) {
@@ -73,7 +74,7 @@ function AuthRoute() {
         const status = await checkRegistrationStatus();
         console.log("AuthRoute: Status received:", status);
 
-        if (!status.hasUsers && !status.oidcConfigured) {
+        if (canRegister(status)) {
           console.log("AuthRoute: No users found and OIDC not enabled, redirecting...");
           navigate({ to: "/register" });
         }

@@ -383,6 +383,11 @@ func (h *AuthHandler) getPKCEVerifier(state string) (string, bool) {
 }
 
 func (h *AuthHandler) Register(c *gin.Context) {
+	if h.oidcConfigured {
+		c.JSON(http.StatusForbidden, gin.H{"error": "local registration is disabled when OIDC is configured"})
+		return
+	}
+
 	var count int
 	err := h.db.QueryRow(c.Request.Context(), "SELECT COUNT(*) FROM users").Scan(&count)
 	if err != nil && !isTableNotExistsError(err) {
