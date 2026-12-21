@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -99,6 +100,53 @@ func newAuthStatusTestDB(t *testing.T) database.Service {
 		queryRow: func(ctx context.Context, query string, args ...interface{}) *sql.Row {
 			return db.QueryRowContext(ctx, query, args...)
 		},
+	}
+}
+
+type registrationTestDB struct {
+	database.Service
+	createdUsers []*database.User
+}
+
+func (db *registrationTestDB) CreateUser(_ context.Context, username, password string) (*database.User, error) {
+	user := &database.User{ID: 1, Username: username}
+	db.createdUsers = append(db.createdUsers, user)
+	return user, nil
+}
+
+func TestRegisterWithOIDCConfiguration(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name           string
+		oidc           *auth.OIDCConfig
+		oidcConfigured bool
+		wantStatus     int
+		wantUsers      int
+	}{
+		{name: "OIDC configured and ready", oidc: &auth.OIDCConfig{}, oidcConfigured: true, wantStatus: http.StatusForbidden},
+		{name: "OIDC configured but unavailable", oidcConfigured: true, wantStatus: http.StatusForbidden},
+		{name: "OIDC not configured", wantStatus: http.StatusCreated, wantUsers: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := &registrationTestDB{Service: newAuthStatusTestDB(t)}
+			handler := NewAuthHandler(db, tt.oidc, tt.oidcConfigured, "", nil)
+			router := gin.New()
+			router.POST("/api/auth/register", handler.Register)
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"username":"testuser","password":"testpassword"}`))
+			request.Header.Set("Content-Type", "application/json")
+
+			router.ServeHTTP(recorder, request)
+
+			require.Equal(t, tt.wantStatus, recorder.Code)
+			require.Len(t, db.createdUsers, tt.wantUsers)
+			if tt.wantUsers > 0 {
+				assert.Equal(t, "testuser", db.createdUsers[0].Username)
+			}
+		})
 	}
 }
 
