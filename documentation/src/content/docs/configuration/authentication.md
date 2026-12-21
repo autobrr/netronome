@@ -24,6 +24,14 @@ netronome create-user <username>      # Create a user
 netronome change-password <username>  # Change the password of a user
 ```
 
+The commands must use the database of the server. Give them the same environment variables as the server. If the server runs without a configuration file, run them in the working directory of the server.
+
+If Netronome runs in Docker, run the command in the container. In this example, the first `netronome` is the name of the container:
+
+```bash
+docker exec -it netronome netronome create-user <username>
+```
+
 Each command asks for the password. If the input is not a terminal, the command reads the password from standard input:
 
 ```bash
