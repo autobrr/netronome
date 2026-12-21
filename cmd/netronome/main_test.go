@@ -56,6 +56,8 @@ func TestAccountCommandsUseServerDatabaseWithoutConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("AppData", dir)
 	t.Setenv("NETRONOME__DB_TYPE", "")
 	t.Setenv("NETRONOME__DB_PATH", "")
 	t.Chdir(dir)
