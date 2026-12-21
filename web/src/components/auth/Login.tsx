@@ -10,6 +10,7 @@ import logo from "@/assets/logo_small.png";
 import { FaOpenid } from "react-icons/fa";
 import { Footer } from "@/components/Footer";
 import { getApiUrl } from "@/utils/baseUrl";
+import { canRegister } from "@/utils/registration";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/Button";
@@ -59,7 +60,7 @@ export default function Login() {
           oidcReady: status.oidcReady,
         });
 
-        if (!status.hasUsers && !status.oidcConfigured) {
+        if (canRegister(status)) {
           await router.navigate({ to: "/register" });
         }
       } catch (err) {
