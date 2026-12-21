@@ -88,6 +88,11 @@ func TestParseNtfyURL(t *testing.T) {
 			wantErr: "must include a host",
 		},
 		{
+			name:    "port without host",
+			input:   "ntfy://user:pass@:80/alerts?scheme=http",
+			wantErr: "must include a host",
+		},
+		{
 			// Options we cannot make sense of keep their default rather than
 			// failing the channel, so a stored URL never stops delivering.
 			name:    "unusable options fall back to defaults",
@@ -105,7 +110,7 @@ func TestParseNtfyURL(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantURL, cfg.Scheme+"://"+cfg.Host+"/"+cfg.Topic)
+			assert.Equal(t, tt.wantURL, cfg.GetAPIURL())
 			assert.Equal(t, tt.wantUser, cfg.Username)
 			assert.Equal(t, tt.wantPass, cfg.Password)
 		})
@@ -164,7 +169,7 @@ func TestParseNtfyURLOptions(t *testing.T) {
 			require.NoError(t, err)
 			// Keys are applied in sorted order, so the later one wins: "scheme"
 			// after "Scheme", "delay" after "at".
-			assert.Equal(t, "http", cfg.Scheme)
+			assert.Equal(t, "http://ntfy.example.com/alerts", cfg.GetAPIURL())
 			assert.Equal(t, "a", cfg.Delay)
 		}
 	})
