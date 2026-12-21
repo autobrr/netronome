@@ -45,13 +45,7 @@ func sendNtfy(ntfyURL string, title string, message string) error {
 
 	// The credentials go in the Basic auth header below, not in the URL,
 	// because credentials in the URL can leak into logged errors.
-	scheme := cfg.Scheme
-	if cfg.DisableTLS {
-		scheme = "http"
-	}
-	apiURL := url.URL{Scheme: scheme, Host: cfg.Host, Path: "/" + cfg.Topic}
-
-	req, err := http.NewRequest(http.MethodPost, apiURL.String(), strings.NewReader(message))
+	req, err := http.NewRequest(http.MethodPost, cfg.GetAPIURL(), strings.NewReader(message))
 	if err != nil {
 		return fmt.Errorf("failed to create ntfy request: %w", err)
 	}
@@ -109,7 +103,7 @@ func parseNtfyURL(ntfyURL string) (*ntfy.Config, error) {
 		// Avoid echoing credentials from the URL back into logs/errors.
 		return nil, fmt.Errorf("ntfy URL must include a topic")
 	}
-	if parsed.Host == "" {
+	if parsed.Hostname() == "" {
 		return nil, fmt.Errorf("ntfy URL must include a host")
 	}
 
@@ -138,7 +132,6 @@ func parseNtfyURL(ntfyURL string) (*ntfy.Config, error) {
 			log.Warn().Str("key", key).Err(err).Msg("ignoring ntfy URL option")
 		}
 	}
-	cfg.Scheme = strings.ToLower(cfg.Scheme)
 
 	return cfg, nil
 }
