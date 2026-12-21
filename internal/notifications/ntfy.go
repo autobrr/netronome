@@ -103,7 +103,7 @@ func parseNtfyURL(ntfyURL string) (*ntfy.Config, error) {
 		// Avoid echoing credentials from the URL back into logs/errors.
 		return nil, fmt.Errorf("ntfy URL must include a topic")
 	}
-	if parsed.Host == "" {
+	if parsed.Hostname() == "" {
 		return nil, fmt.Errorf("ntfy URL must include a host")
 	}
 

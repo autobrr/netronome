@@ -88,6 +88,11 @@ func TestParseNtfyURL(t *testing.T) {
 			wantErr: "must include a host",
 		},
 		{
+			name:    "port without host",
+			input:   "ntfy://user:pass@:80/alerts?scheme=http",
+			wantErr: "must include a host",
+		},
+		{
 			// Options we cannot make sense of keep their default rather than
 			// failing the channel, so a stored URL never stops delivering.
 			name:    "unusable options fall back to defaults",
