@@ -92,6 +92,8 @@ Netronome shows the name from the `preferred_username` claim. If that claim is e
 
 With OIDC on, the sign-in page shows a button to sign in with OpenID. The page shows the password form only if a local account exists. With OIDC, you do not need a local account, and the web interface does not open the registration page.
 
+When OIDC is configured, the registration API rejects requests to create a local account. To create a local account, use the `create-user` command.
+
 At startup, Netronome tries to connect to the provider 10 times, with 5 seconds between attempts. If all attempts fail, the server starts without OIDC and the sign-in page hides the OIDC button. If a local account exists, you can still sign in with it.
 
 ## IP whitelist
