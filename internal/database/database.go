@@ -315,6 +315,9 @@ func (s *service) Close() error {
 	log.Info().
 		Str("type", string(s.config.Type)).
 		Msg("Disconnected from database")
+	if dbInstance == s {
+		dbInstance = nil
+	}
 	return s.db.Close()
 }
 

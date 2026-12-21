@@ -55,7 +55,9 @@ In a terminal, the command asks for the password and does not show it. If standa
 echo "my-password" | netronome create-user admin
 ```
 
-The command stops with an error if the password is empty. If no configuration file exists, the command writes one with the default values first. For login options, see [Authentication](/configuration/authentication/).
+The command stops with an error if the password is empty.
+
+The command finds the configuration in the same way as `serve`, and it writes no configuration file. Give the command the same `--config` flag and the same environment variables as the server. If the server runs without a configuration file, run the command in the working directory of the server. For login options, see [Authentication](/configuration/authentication/).
 
 ## change-password
 
@@ -65,7 +67,7 @@ Sets a new password for a user.
 netronome change-password <username>
 ```
 
-The command reads the password in the same way as `create-user`. It also writes a configuration file if none exists.
+The command reads the password and finds the configuration in the same way as `create-user`.
 
 ## agent
 

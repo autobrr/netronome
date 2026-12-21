@@ -387,11 +387,6 @@ func runServer(cmd *cobra.Command, args []string) error {
 func changePassword(cmd *cobra.Command, args []string) error {
 	logger.Init(config.LoggingConfig{Level: "info"}, config.ServerConfig{}, false)
 
-	configPath, err := config.EnsureConfig(configPath)
-	if err != nil {
-		return fmt.Errorf("failed to ensure config exists: %w", err)
-	}
-
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
@@ -408,9 +403,9 @@ func changePassword(cmd *cobra.Command, args []string) error {
 	var password []byte
 
 	// check if we're running in a terminal
-	if term.IsTerminal(int(syscall.Stdin)) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Print("Enter new password: ")
-		password, err = term.ReadPassword(int(syscall.Stdin))
+		password, err = term.ReadPassword(int(os.Stdin.Fd()))
 		if err != nil {
 			return fmt.Errorf("failed to read password: %w", err)
 		}
@@ -443,11 +438,6 @@ func changePassword(cmd *cobra.Command, args []string) error {
 func createUser(cmd *cobra.Command, args []string) error {
 	logger.Init(config.LoggingConfig{Level: "info"}, config.ServerConfig{}, false)
 
-	configPath, err := config.EnsureConfig(configPath)
-	if err != nil {
-		return fmt.Errorf("failed to ensure config exists: %w", err)
-	}
-
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
@@ -464,9 +454,9 @@ func createUser(cmd *cobra.Command, args []string) error {
 	var password []byte
 
 	// check if we're running in a terminal
-	if term.IsTerminal(int(syscall.Stdin)) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Print("Enter password: ")
-		password, err = term.ReadPassword(int(syscall.Stdin))
+		password, err = term.ReadPassword(int(os.Stdin.Fd()))
 		if err != nil {
 			return fmt.Errorf("failed to read password: %w", err)
 		}
