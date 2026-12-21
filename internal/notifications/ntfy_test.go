@@ -105,7 +105,7 @@ func TestParseNtfyURL(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantURL, cfg.Scheme+"://"+cfg.Host+"/"+cfg.Topic)
+			assert.Equal(t, tt.wantURL, cfg.GetAPIURL())
 			assert.Equal(t, tt.wantUser, cfg.Username)
 			assert.Equal(t, tt.wantPass, cfg.Password)
 		})
@@ -164,7 +164,7 @@ func TestParseNtfyURLOptions(t *testing.T) {
 			require.NoError(t, err)
 			// Keys are applied in sorted order, so the later one wins: "scheme"
 			// after "Scheme", "delay" after "at".
-			assert.Equal(t, "http", cfg.Scheme)
+			assert.Equal(t, "http://ntfy.example.com/alerts", cfg.GetAPIURL())
 			assert.Equal(t, "a", cfg.Delay)
 		}
 	})
