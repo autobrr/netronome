@@ -10,7 +10,7 @@
 - User docs site: `documentation/` (Astro Starlight, deployed to netrono.me by Netlify).
 
 ## Documentation Prose (Hard Rule)
-Write every page in `documentation/`, `docs/`, and `README.md` in Simplified Technical English (ASD-STE100, plain mode). This covers new text and every text you change. If your harness has the `unslop` skill, run it on that text before you commit. The rules:
+Write every page in `documentation/`, `docs/`, and `README.md` in Simplified Technical English (ASD-STE100, plain mode). This covers new text and every text you change. The rules:
 - Procedures: imperative mood, one instruction per sentence, 20 words at most. Descriptions: simple tenses, 25 words at most, one topic per paragraph.
 - Put the condition first, with a comma: "If the build fails, read the log."
 - Use active voice with a named actor, and simple tenses ("completed", not "has completed").
