@@ -52,9 +52,11 @@ To use a server that is not in the list, type its ID in the Server ID field and 
 
 Some servers redirect their HTTP address to HTTPS. Before the test starts, Netronome follows the redirects and uses the final address for the full test.
 
+Netronome uses the selected Speedtest.net server ID for the full test. The server can redirect individual requests to other addresses. Netronome saves the result under the selected ID.
+
 ### Failed tests
 
-For Speedtest.net, the ping test and each download or upload test that you enable must succeed on the same speed test server.
+For Speedtest.net, the ping test and each download or upload test that you enable must succeed.
 
 Netronome excludes HTTP error responses from the data transfer and latency measurements.
 
