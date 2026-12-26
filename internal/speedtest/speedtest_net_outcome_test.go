@@ -473,15 +473,19 @@ func TestUploadLatencyIsNotTreatedAsLowBandwidth(t *testing.T) {
 	const capacity = 100
 	tests := []struct {
 		name         string
+		connections  int
 		latency      time.Duration
 		failFirst    bool
 		libraryShare float64
 	}{
-		{"1 second", time.Second, false, 0.8},
-		{"1.5 seconds", 1500 * time.Millisecond, false, 0.85},
-		{"2 seconds", 2 * time.Second, false, 0.8},
-		{"3 seconds", 3 * time.Second, false, 0.75},
-		{"3 seconds and a failed first request", 3 * time.Second, true, 0.75},
+		{"1 second", 8, time.Second, false, 0.8},
+		{"1.5 seconds", 8, 1500 * time.Millisecond, false, 0.85},
+		{"2 seconds", 8, 2 * time.Second, false, 0.8},
+		{"3 seconds", 8, 3 * time.Second, false, 0.75},
+		{"3 seconds and a failed first request", 8, 3 * time.Second, true, 0.75},
+		{"4 seconds", 8, 4 * time.Second, false, 0.65},
+		{"3 seconds, 1 connection", 1, 3 * time.Second, false, 0.55},
+		{"3 seconds, 2 connections", 2, 3 * time.Second, false, 0.9},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -500,12 +504,14 @@ func TestUploadLatencyIsNotTreatedAsLowBandwidth(t *testing.T) {
 				return server
 			}
 			var library float64
-			withUploadAttempt(t, server(), fixtureConfig(), func(t *testing.T, attempt *speedtestNetAttempt) {
+			cfg := fixtureConfig()
+			cfg.Connections = tt.connections
+			withUploadAttempt(t, server(), cfg, func(t *testing.T, attempt *speedtestNetAttempt) {
 				require.NoError(t, attempt.server.UploadTestContext(t.Context()))
 				library = attempt.server.ULSpeed.Mbps()
 			})
 
-			got, _ := measureUpload(t, server(), fixtureConfig().Connections)
+			got, _ := measureUpload(t, server(), tt.connections)
 			assert.Greater(t, got, library*tt.libraryShare, "library: %f Mbps", library)
 			assert.LessOrEqual(t, got, float64(capacity))
 		})
@@ -523,6 +529,9 @@ func TestSlowUploadSurvivesSlowAnswers(t *testing.T) {
 		{"0.1 Mbps, slow first answer", 0.1, 8, 1800 * time.Millisecond, 200 * time.Millisecond, 0.01},
 		{"0.1 Mbps, slow first answer, 1 connection", 0.1, 1, 1800 * time.Millisecond, 200 * time.Millisecond, 0.01},
 		{"0.1 Mbps, slow later answers", 0.1, 8, 200 * time.Millisecond, 1800 * time.Millisecond, 0.01},
+		{"0.1 Mbps, 2 connections", 0.1, 2, 3 * time.Second, 3 * time.Second, 0.03},
+		{"0.1 Mbps, 3 connections", 0.1, 3, time.Second, time.Second, 0.05},
+		{"0.05 Mbps, first answer hides the transfer time", 0.05, 2, 1800 * time.Millisecond, 200 * time.Millisecond, 0.01},
 		{"0.3 Mbps, very slow first answer", 0.3, 8, 3 * time.Second, 100 * time.Millisecond, 0.05},
 		{"3 Mbps, 2 connections", 3, 2, 3 * time.Second, 3 * time.Second, 0.3},
 		{"3 Mbps, 8 connections", 3, 8, 3 * time.Second, 3 * time.Second, 0.3},
@@ -543,6 +552,31 @@ func TestSlowUploadSurvivesSlowAnswers(t *testing.T) {
 	}
 }
 
+func TestSteepUploadGrowthNeedsSteadyProbes(t *testing.T) {
+	const latency = 3 * time.Second
+	tests := []struct {
+		name    string
+		workers int
+		slowest time.Duration
+		elapsed time.Duration
+		want    int64
+	}{
+		{"steady latency", 2, latency, latency, 16},
+		{"slow transfer", 2, latency, latency + 300*time.Millisecond, 4},
+		{"uneven latency", 2, latency + time.Second, latency, 4},
+		{"many workers", 3, latency, latency, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			estimate := estimateParallel([]uploadProbe{
+				{size: minUploadChunk, elapsed: latency},
+				{size: parallelUploadProbe, elapsed: tt.slowest},
+			}, false, tt.workers)
+			assert.Equal(t, tt.want, estimate.growth(tt.elapsed))
+		})
+	}
+}
+
 func TestStalledUploadProbesAreAbandoned(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -552,6 +586,7 @@ func TestStalledUploadProbesAreAbandoned(t *testing.T) {
 	}{
 		{"one at a time", 0, 2, 25 * time.Second},
 		{"in parallel", time.Second, 3, 20 * time.Second},
+		{"in parallel after a successful large probe", 3 * time.Second, 2, 21 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

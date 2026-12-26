@@ -24,7 +24,7 @@ import (
 
 const (
 	minUploadChunk       = 4 << 10
-	mediumUploadProbe    = 64 << 10
+	parallelUploadProbe  = 14_000 // Fits with its headers in the initial TCP window of 10 segments.
 	libraryUploadChunk   = 999_490
 	uploadChunkGrowth    = 4
 	uploadProbes         = 4
@@ -32,8 +32,11 @@ const (
 	uploadProbeLimit     = 8 * time.Second
 	uploadProbeWindow    = 2 * time.Second
 	slowProbeDelay       = 500 * time.Millisecond
+	largeProbeDelay      = 2 * time.Second
 	minTransferDivisor   = 16
 	uploadGrowthLimit    = time.Second
+	steepGrowthLimit     = uploadGrowthLimit / uploadChunkGrowth
+	steepGrowthWorkers   = 2
 	uploadRoundTarget    = 3 * time.Second
 	uploadRoundLimit     = 8 * time.Second
 	defaultUploadWorkers = 8
@@ -274,11 +277,11 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 	defer cancel()
 
 	var chunk atomic.Int64
-	initialChunk, latency := a.probeUpload(ctx)
+	estimate := a.probeUpload(ctx)
 	if err := phaseError(ctx, a.transferTimeout, nil); err != nil {
 		return rawTransfer{err: err, lastFailure: a.responses.takeFailure()}
 	}
-	chunk.Store(initialChunk)
+	chunk.Store(estimate.chunk)
 
 	a.client.SetCallbackUpload(a.transferProgress("upload"))
 	captureCtx, stopCapture := context.WithCancel(ctx)
@@ -290,9 +293,7 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 			return
 		}
 		a.client.AddTotalUpload(size)
-		if time.Since(started)-latency < uploadGrowthLimit {
-			chunk.CompareAndSwap(size, min(size*uploadChunkGrowth, libraryUploadChunk))
-		}
+		chunk.CompareAndSwap(size, min(size*estimate.growth(time.Since(started)), libraryUploadChunk))
 	}).Start(stopCapture, 0)
 
 	return rawTransfer{
@@ -316,10 +317,31 @@ func (p uploadProbe) transferTime(smaller uploadProbe) time.Duration {
 	return min(max(time.Duration(perByte*float64(p.size)), p.elapsed/minTransferDivisor), p.elapsed)
 }
 
-// probeUpload returns the size of the first measured upload requests and the estimated request latency.
+type uploadEstimate struct {
+	workers int
+	chunk   int64
+	latency time.Duration
+	steady  time.Duration
+}
+
+// growth returns the factor for the next request size after a request took elapsed. The steep factor
+// needs probes of different sizes with a steady latency. It compares with the fastest of them, because
+// uneven latency can only make that transfer time look longer.
+func (e uploadEstimate) growth(elapsed time.Duration) int64 {
+	switch {
+	case e.workers <= steepGrowthWorkers && elapsed-e.steady < steepGrowthLimit:
+		return uploadChunkGrowth * uploadChunkGrowth
+	case elapsed-e.latency < uploadGrowthLimit:
+		return uploadChunkGrowth
+	default:
+		return 1
+	}
+}
+
+// probeUpload estimates the size of the first measured upload requests and the request latency.
 // It sends one probe at a time while the server answers quickly. If the first answer is slow, it sends
-// the larger probes in parallel, but never more requests at once than the configured connections.
-func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, latency time.Duration) {
+// other probes in parallel, but never more requests at once than the configured connections.
+func (a *speedtestNetAttempt) probeUpload(ctx context.Context) uploadEstimate {
 	workers := a.connections
 	if workers < 1 {
 		workers = min(runtime.NumCPU(), defaultUploadWorkers)
@@ -338,6 +360,7 @@ func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, lat
 	}
 
 	var roundBytes float64
+	var latency, steady time.Duration
 	var fastest uploadProbe
 	size := int64(minUploadChunk)
 	for range uploadProbes {
@@ -350,14 +373,7 @@ func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, lat
 		select {
 		case probe = <-results:
 		case <-slow:
-			send(mediumUploadProbe)
-			pending := 2
-			if workers > pending {
-				send(libraryUploadChunk)
-				pending++
-			}
-			roundBytes, latency = estimateRound(collectProbes(results, pending, started, cancel))
-			return uploadChunkFor(roundBytes, workers), latency
+			return probeInParallel(results, send, cancel, started, workers)
 		}
 		if probe.err != nil {
 			continue
@@ -371,6 +387,7 @@ func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, lat
 		)
 
 		hasReference := fastest.size > 0
+		steady = steadyLatency(probe.elapsed, fastest.elapsed)
 		if hasReference && (transfer >= uploadGrowthLimit || time.Since(started) >= uploadProbeTarget) {
 			break
 		}
@@ -379,41 +396,96 @@ func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, lat
 		}
 		size *= uploadChunkGrowth
 	}
-	return uploadChunkFor(roundBytes, workers), latency
+	return uploadEstimate{workers: workers, chunk: uploadChunkFor(roundBytes, workers), latency: latency, steady: steady}
+}
+
+// steadyLatency returns the shorter of two elapsed times if they are almost equal, and otherwise 0.
+func steadyLatency(a, b time.Duration) time.Duration {
+	if (a - b).Abs() >= steepGrowthLimit {
+		return 0
+	}
+	return min(a, b)
 }
 
 func uploadChunkFor(roundBytes float64, workers int) int64 {
 	return min(max(int64(roundBytes/float64(workers)), minUploadChunk), libraryUploadChunk)
 }
 
-// collectProbes cancels the probes a short time after the first success. It receives one result
-// for each pending probe, so no probe is active when it returns.
-func collectProbes(results <-chan uploadProbe, pending int, started time.Time, cancel context.CancelFunc) []uploadProbe {
+// probeInParallel continues after a first probe that has no answer yet. It adds a small probe, and then
+// a large one: at once if both answers are late, or else in the size that both answers predict will
+// finish in time. It receives one result for each probe, so no probe is active when it returns.
+func probeInParallel(
+	results <-chan uploadProbe, send func(int64), cancel context.CancelFunc, started time.Time, workers int,
+) uploadEstimate {
+	send(parallelUploadProbe)
+	pending := 2
+	var late, window <-chan time.Time
+	if workers > pending {
+		late = time.After(largeProbeDelay - time.Since(started))
+	}
 	var confirmed []uploadProbe
-	var window <-chan time.Time
+	var large int64
+	unfinished := false
+	sendLarge := func(size int64) {
+		large, unfinished, window = size, true, nil
+		pending++
+		send(size)
+	}
 	for pending > 0 {
 		select {
+		case <-window:
+			cancel()
+		case <-late:
+			if len(confirmed) == 0 {
+				sendLarge(libraryUploadChunk)
+			}
 		case probe := <-results:
 			pending--
 			if probe.err != nil {
 				continue
 			}
 			confirmed = append(confirmed, probe)
-			if window == nil {
+			switch {
+			case probe.size == large:
+				unfinished = false
+				cancel()
+			case large > 0:
+			case len(confirmed) == 1:
 				window = time.After(max(uploadProbeWindow, uploadProbeTarget-time.Since(started)))
+			default:
+				if size := largeProbeSize(confirmed[0], probe, uploadProbeLimit-time.Since(started)); size > 0 {
+					sendLarge(size)
+				}
 			}
-		case <-window:
-			cancel()
 		}
 	}
-	return confirmed
+	return estimateParallel(confirmed, unfinished, workers)
 }
 
-// estimateRound sizes a round from probes that ran in parallel. The limit counts all elapsed time
-// as transfer time, so uneven latency cannot make a slow link look fast.
-func estimateRound(confirmed []uploadProbe) (roundBytes float64, latency time.Duration) {
+// largeProbeSize returns the size that needs half of the time that remains after one more latency.
+// It returns 0 if that size is too small to add information.
+func largeProbeSize(first, second uploadProbe, remaining time.Duration) int64 {
+	spare := remaining - second.elapsed
+	if spare <= 0 {
+		return 0
+	}
+	transfer := second.elapsed - first.elapsed
+	if transfer <= 0 || second.size < first.size {
+		return libraryUploadChunk
+	}
+	size := second.size + int64(float64(second.size-first.size)*spare.Seconds()/transfer.Seconds()/2)
+	if size < parallelUploadProbe*uploadChunkGrowth {
+		return 0
+	}
+	return min(size, libraryUploadChunk)
+}
+
+// estimateParallel sizes a round from probes that ran in parallel. The limit counts all elapsed time
+// as transfer time, so uneven latency cannot make a slow link look fast. An unfinished large probe
+// halves the round, because the link is slower than the small probes predicted.
+func estimateParallel(confirmed []uploadProbe, unfinished bool, workers int) uploadEstimate {
 	if len(confirmed) == 0 {
-		return 0, 0
+		return uploadEstimate{workers: workers, chunk: minUploadChunk}
 	}
 	var bytes int64
 	fastest, slowest := confirmed[0].elapsed, confirmed[0].elapsed
@@ -423,12 +495,21 @@ func estimateRound(confirmed []uploadProbe) (roundBytes float64, latency time.Du
 	}
 	transfer := max(slowest-fastest, slowest/minTransferDivisor)
 	if len(confirmed) == 1 {
-		transfer = slowest / 2 // One probe cannot separate latency from transfer time.
+		fastest, transfer = 0, slowest/2 // One probe cannot separate latency from transfer time.
 	}
-	return float64(bytes) * min(
+	roundBytes := float64(bytes) * min(
 		uploadRoundTarget.Seconds()/transfer.Seconds(),
 		uploadRoundLimit.Seconds()/slowest.Seconds(),
-	), slowest - transfer
+	)
+	if unfinished {
+		roundBytes /= 2
+	}
+	return uploadEstimate{
+		workers: workers,
+		chunk:   uploadChunkFor(roundBytes, workers),
+		latency: slowest - transfer,
+		steady:  steadyLatency(fastest, slowest),
+	}
 }
 
 func (a *speedtestNetAttempt) sendUpload(ctx context.Context, size int64) (err error) {
