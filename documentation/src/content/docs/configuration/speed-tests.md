@@ -19,7 +19,7 @@ You select the provider and the server in the web interface. The keys on this pa
 
   If the download test or the upload test reaches the limit, the full Speedtest.net test fails. Each test measures the data transfer for up to 15 seconds.
 
-  Before Netronome measures the upload speed, it sends up to four small uploads to select the request size. The upload time limit includes the time for these uploads. On a slow connection, they can take about 5 seconds.
+  Before Netronome measures the upload speed, it sends up to four small uploads to select the request size. The upload time limit includes the time for these uploads. On a connection with low speed or high latency, they can take about 8 seconds.
 
   If you set the limit below 25 seconds, the test can fail even when the connection works correctly.
 

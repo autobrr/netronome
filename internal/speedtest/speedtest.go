@@ -209,20 +209,31 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 			Reason:     &measurementError{summary: "the result was not saved", cause: err},
 		})
 	}
-	// All runs share one status slot, so this update can end the progress of an overlapping manual run (#395).
-	if s.broadcastUpdate != nil && (opts.EnableUpload || !opts.IsScheduled) {
-		s.broadcastUpdate(types.SpeedUpdate{
-			Type:        "complete",
-			ServerName:  result.Server,
-			Speed:       result.UploadSpeed,
-			Progress:    100,
-			IsComplete:  true,
-			IsScheduled: opts.IsScheduled,
-			TestType:    "speedtest",
-		})
-	}
+	s.broadcastSpeedtestNetCompletion(result, opts)
 
 	return result, nil
+}
+
+// broadcastSpeedtestNetCompletion sends the final update of a saved run. All runs share one status slot,
+// and the web interface ends an overlapping manual run on each complete update except type "download" (#395).
+func (s *service) broadcastSpeedtestNetCompletion(result *Result, opts *types.TestOptions) {
+	pingOnly := !opts.EnableDownload && !opts.EnableUpload
+	if s.broadcastUpdate == nil || opts.IsScheduled && pingOnly {
+		return
+	}
+	update := types.SpeedUpdate{
+		Type:        "complete",
+		ServerName:  result.Server,
+		Speed:       result.UploadSpeed,
+		Progress:    100,
+		IsComplete:  true,
+		IsScheduled: opts.IsScheduled,
+		TestType:    "speedtest",
+	}
+	if opts.IsScheduled && !opts.EnableUpload {
+		update.Type, update.Speed = "download", result.DownloadSpeed
+	}
+	s.broadcastUpdate(update)
 }
 
 // GetServers returns selectable servers for a provider, applying discovery options to Speedtest.net.

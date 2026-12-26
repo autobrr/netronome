@@ -26,8 +26,11 @@ const (
 	libraryUploadChunk   = 999_490
 	uploadChunkGrowth    = 4
 	uploadProbes         = 4
+	uploadProbeLimit     = 3500 * time.Millisecond
+	minTransferDivisor   = 16
 	uploadGrowthLimit    = time.Second
 	uploadRoundTarget    = 3 * time.Second
+	uploadRoundLimit     = 8 * time.Second
 	defaultUploadWorkers = 8
 	maxRedirects         = 10
 
@@ -265,7 +268,8 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 	defer cancel()
 
 	var chunk atomic.Int64
-	chunk.Store(a.probeUploadChunk(ctx))
+	initialChunk, latency := a.probeUpload(ctx)
+	chunk.Store(initialChunk)
 
 	a.client.SetCallbackUpload(a.transferProgress("upload"))
 	captureCtx, stopCapture := context.WithCancel(ctx)
@@ -277,7 +281,7 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 			return
 		}
 		a.client.AddTotalUpload(size)
-		if time.Since(started) < uploadGrowthLimit {
+		if time.Since(started)-latency < uploadGrowthLimit {
 			chunk.CompareAndSwap(size, min(size*uploadChunkGrowth, libraryUploadChunk))
 		}
 	}).Start(stopCapture, 0)
@@ -290,18 +294,44 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 	}
 }
 
-func (a *speedtestNetAttempt) probeUploadChunk(ctx context.Context) int64 {
-	var bytesPerSecond float64
+type uploadProbe struct {
+	size    int64
+	elapsed time.Duration
+}
+
+// transferTime estimates the part of elapsed that grows with the size. It assumes that p and smaller
+// have the same latency. The zero value of smaller gives the full elapsed time.
+func (p uploadProbe) transferTime(smaller uploadProbe) time.Duration {
+	perByte := float64(p.elapsed-smaller.elapsed) / float64(p.size-smaller.size)
+	return min(max(time.Duration(perByte*float64(p.size)), p.elapsed/minTransferDivisor), p.elapsed)
+}
+
+// probeUpload returns the size of the first measured upload requests and the estimated request latency.
+// Requests of that size finish during the capture even if the latency estimate is wrong.
+func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, latency time.Duration) {
+	var roundBytes float64
+	var fastest uploadProbe
 	size := int64(minUploadChunk)
+	probesStarted := time.Now()
 	for range uploadProbes {
 		started := time.Now()
 		if err := a.sendUpload(ctx, size); err != nil {
+			continue
+		}
+		probe := uploadProbe{size: size, elapsed: max(time.Since(started), time.Millisecond)}
+		transfer := probe.transferTime(fastest)
+		latency = probe.elapsed - transfer
+		roundBytes = float64(size) * min(
+			uploadRoundTarget.Seconds()/transfer.Seconds(),
+			uploadRoundLimit.Seconds()/probe.elapsed.Seconds(),
+		)
+
+		hasReference := fastest.size > 0
+		if hasReference && (transfer >= uploadGrowthLimit || time.Since(probesStarted) >= uploadProbeLimit) {
 			break
 		}
-		elapsed := max(time.Since(started), time.Millisecond)
-		bytesPerSecond = float64(size) / elapsed.Seconds()
-		if elapsed >= uploadGrowthLimit {
-			break
+		if !hasReference || probe.elapsed < fastest.elapsed {
+			fastest = probe
 		}
 		size *= uploadChunkGrowth
 	}
@@ -310,8 +340,8 @@ func (a *speedtestNetAttempt) probeUploadChunk(ctx context.Context) int64 {
 	if workers < 1 {
 		workers = min(runtime.NumCPU(), defaultUploadWorkers)
 	}
-	perWorker := int64(bytesPerSecond * uploadRoundTarget.Seconds() / float64(workers))
-	return min(max(perWorker, minUploadChunk), libraryUploadChunk)
+	perWorker := int64(roundBytes / float64(workers))
+	return min(max(perWorker, minUploadChunk), libraryUploadChunk), latency
 }
 
 func (a *speedtestNetAttempt) sendUpload(ctx context.Context, size int64) (err error) {

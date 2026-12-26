@@ -247,15 +247,16 @@ func TestDisabledDirectionsAreIgnored(t *testing.T) {
 	}
 }
 
-func TestScheduledRunWithoutUploadSendsNoCompletionUpdate(t *testing.T) {
+func TestScheduledRunFinalUpdate(t *testing.T) {
 	tests := []struct {
-		name      string
-		options   *types.TestOptions
-		completed int
+		name       string
+		options    *types.TestOptions
+		updateType string
+		isComplete bool
 	}{
-		{"ping only", &types.TestOptions{IsScheduled: true}, 0},
-		{"download only", &types.TestOptions{IsScheduled: true, EnableDownload: true}, 0},
-		{"full test", &types.TestOptions{IsScheduled: true, EnableDownload: true, EnableUpload: true}, 1},
+		{"ping only", &types.TestOptions{IsScheduled: true}, "ping", false},
+		{"download only", &types.TestOptions{IsScheduled: true, EnableDownload: true}, "download", true},
+		{"full test", &types.TestOptions{IsScheduled: true, EnableDownload: true, EnableUpload: true}, "complete", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -264,7 +265,19 @@ func TestScheduledRunWithoutUploadSendsNoCompletionUpdate(t *testing.T) {
 				result, err := fixture.service.RunTest(t.Context(), tt.options)
 				require.NoError(t, err)
 				fixture.requireSingleSuccess(t, result)
-				assert.Equal(t, tt.completed, fixture.network.completedUpdates())
+
+				last := fixture.network.lastUpdate()
+				assert.Equal(t, tt.updateType, last.Type)
+				assert.Equal(t, tt.isComplete, last.IsComplete)
+				assert.True(t, last.IsScheduled)
+				if tt.updateType == "download" {
+					assert.InDelta(t, result.DownloadSpeed, last.Speed, 1e-9)
+				}
+				completed := 0
+				if tt.isComplete {
+					completed = 1
+				}
+				assert.Equal(t, completed, fixture.network.completedUpdates())
 			})
 		})
 	}
@@ -409,6 +422,84 @@ func TestUploadSurvivesAFailedFirstRequest(t *testing.T) {
 			})
 		})
 	}
+}
+
+func delayUpload(server *fixtureServer, delay func(request int32) time.Duration) {
+	receive := server.upload
+	var requests atomic.Int32
+	server.upload = func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay(requests.Add(1)))
+		receive(w, r)
+	}
+}
+
+func TestUploadLatencyIsNotTreatedAsLowBandwidth(t *testing.T) {
+	const capacity = 100
+	tests := []struct {
+		name         string
+		latency      time.Duration
+		firstRequest http.HandlerFunc
+		libraryShare float64
+	}{
+		{"1 second", time.Second, nil, 0.8},
+		{"1.5 seconds", 1500 * time.Millisecond, nil, 0.5},
+		{"1 second and a failed first request", time.Second, status(http.StatusBadGateway, ""), 0.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			measure := func(run func(*testing.T, *speedtestNetAttempt) float64) (mbps float64) {
+				synctest.Test(t, func(t *testing.T) {
+					server := healthyServer("73569", "Hostinger", 1, capacity)
+					delayUpload(server, func(int32) time.Duration { return tt.latency })
+					if delayed := server.upload; tt.firstRequest != nil {
+						var requests atomic.Int32
+						server.upload = func(w http.ResponseWriter, r *http.Request) {
+							if requests.Add(1) == 1 {
+								tt.firstRequest(w, r)
+								return
+							}
+							delayed(w, r)
+						}
+					}
+					network := newFixtureNetwork(t, server)
+					runner := NewSpeedtestNetRunner(fixtureConfig(), &memoryServerCatalogueStore{})
+					network.install(runner)
+					mbps = run(t, runner.newAttempt(&st.Server{ID: server.id, URL: "http://" + server.host() + "/speedtest/upload.php"}, false))
+					time.Sleep(libraryWorkerExitDelay)
+				})
+				return mbps
+			}
+
+			library := measure(func(t *testing.T, attempt *speedtestNetAttempt) float64 {
+				require.NoError(t, attempt.server.UploadTestContext(t.Context()))
+				return attempt.server.ULSpeed.Mbps()
+			})
+			got := measure(func(t *testing.T, attempt *speedtestNetAttempt) float64 {
+				upload, err := attempt.upload(t.Context()).validate()
+				require.NoError(t, err)
+				return upload.mbps
+			})
+
+			assert.Greater(t, got, library*tt.libraryShare, "library: %f Mbps", library)
+			assert.LessOrEqual(t, got, float64(capacity))
+		})
+	}
+}
+
+func TestUnevenLatencyDoesNotFailASlowUpload(t *testing.T) {
+	server := healthyServer("73569", "Hostinger", 1, 0.1)
+	delayUpload(server, func(request int32) time.Duration {
+		if request == 1 {
+			return 1800 * time.Millisecond
+		}
+		return 200 * time.Millisecond
+	})
+	withServiceFixture(t, fixtureConfig(), []*fixtureServer{server}, func(t *testing.T, fixture *serviceFixture) {
+		result, err := fixture.service.RunTest(t.Context(), &types.TestOptions{EnableUpload: true})
+		require.NoError(t, err)
+		fixture.requireSingleSuccess(t, result)
+		assert.LessOrEqual(t, result.UploadSpeed, 0.1)
+	})
 }
 
 func TestEveryPhaseUsesTheServerResolvedBeforeThePing(t *testing.T) {

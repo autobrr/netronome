@@ -139,6 +139,12 @@ func (n *fixtureNetwork) completedUpdates() int {
 	return completed
 }
 
+func (n *fixtureNetwork) lastUpdate() types.SpeedUpdate {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.progress[len(n.progress)-1]
+}
+
 func (n *fixtureNetwork) configureTransport(transport *http.Transport) {
 	web := n.web.Client().Transport.(*http.Transport)
 	transport.Proxy = nil
