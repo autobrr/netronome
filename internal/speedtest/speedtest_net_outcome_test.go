@@ -405,14 +405,22 @@ func TestRedirectedServersStillWork(t *testing.T) {
 	}
 }
 
-func TestUploadSurvivesAFailedFirstRequest(t *testing.T) {
-	for _, mbps := range []float64{0.1, 100} {
-		t.Run(fmt.Sprintf("%g Mbps", mbps), func(t *testing.T) {
-			server := healthyServer("73569", "Hostinger", 1, mbps)
+func TestUploadSurvivesFailedFirstRequests(t *testing.T) {
+	tests := []struct {
+		mbps   float64
+		failed int32
+	}{
+		{0.1, 1},
+		{0.1, uploadProbes},
+		{100, 1},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%g Mbps, %d failed", tt.mbps, tt.failed), func(t *testing.T) {
+			server := healthyServer("73569", "Hostinger", 1, tt.mbps)
 			receive := server.upload
 			var requests atomic.Int32
 			server.upload = func(w http.ResponseWriter, r *http.Request) {
-				if requests.Add(1) == 1 {
+				if requests.Add(1) <= tt.failed {
 					status(http.StatusBadGateway, "")(w, r)
 					return
 				}
@@ -421,7 +429,7 @@ func TestUploadSurvivesAFailedFirstRequest(t *testing.T) {
 			withServiceFixture(t, fixtureConfig(), []*fixtureServer{server}, func(t *testing.T, fixture *serviceFixture) {
 				result, err := fixture.service.RunTest(t.Context(), &types.TestOptions{EnableUpload: true})
 				require.NoError(t, err)
-				assert.InEpsilon(t, mbps, result.UploadSpeed, 0.35)
+				assert.InEpsilon(t, tt.mbps, result.UploadSpeed, 0.35)
 			})
 		})
 	}
@@ -436,73 +444,182 @@ func delayUpload(server *fixtureServer, delay func(request int32) time.Duration)
 	}
 }
 
+func withUploadAttempt(t *testing.T, server *fixtureServer, cfg config.SpeedTestConfig, run func(*testing.T, *speedtestNetAttempt)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		network := newFixtureNetwork(t, server)
+		runner := NewSpeedtestNetRunner(cfg, &memoryServerCatalogueStore{})
+		network.install(runner)
+		run(t, runner.newAttempt(&st.Server{ID: server.id, URL: "http://" + server.host() + "/speedtest/upload.php"}, false))
+		time.Sleep(libraryWorkerExitDelay)
+	})
+}
+
+func measureUpload(t *testing.T, server *fixtureServer, connections int) (mbps float64, elapsed time.Duration) {
+	t.Helper()
+	cfg := fixtureConfig()
+	cfg.Connections = connections
+	withUploadAttempt(t, server, cfg, func(t *testing.T, attempt *speedtestNetAttempt) {
+		started := time.Now()
+		upload, err := attempt.upload(t.Context()).validate()
+		require.NoError(t, err)
+		mbps, elapsed = upload.mbps, time.Since(started)
+		assert.Less(t, elapsed, 25*time.Second)
+	})
+	return mbps, elapsed
+}
+
 func TestUploadLatencyIsNotTreatedAsLowBandwidth(t *testing.T) {
 	const capacity = 100
 	tests := []struct {
 		name         string
 		latency      time.Duration
-		firstRequest http.HandlerFunc
+		failFirst    bool
 		libraryShare float64
 	}{
-		{"1 second", time.Second, nil, 0.8},
-		{"1.5 seconds", 1500 * time.Millisecond, nil, 0.5},
-		{"1 second and a failed first request", time.Second, status(http.StatusBadGateway, ""), 0.5},
+		{"1 second", time.Second, false, 0.8},
+		{"1.5 seconds", 1500 * time.Millisecond, false, 0.85},
+		{"2 seconds", 2 * time.Second, false, 0.8},
+		{"3 seconds", 3 * time.Second, false, 0.75},
+		{"3 seconds and a failed first request", 3 * time.Second, true, 0.75},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			measure := func(run func(*testing.T, *speedtestNetAttempt) float64) (mbps float64) {
-				synctest.Test(t, func(t *testing.T) {
-					server := healthyServer("73569", "Hostinger", 1, capacity)
-					delayUpload(server, func(int32) time.Duration { return tt.latency })
-					if delayed := server.upload; tt.firstRequest != nil {
-						var requests atomic.Int32
-						server.upload = func(w http.ResponseWriter, r *http.Request) {
-							if requests.Add(1) == 1 {
-								tt.firstRequest(w, r)
-								return
-							}
-							delayed(w, r)
-						}
+			server := func() *fixtureServer {
+				server := healthyServer("73569", "Hostinger", 1, capacity)
+				receive := server.upload
+				var requests atomic.Int32
+				server.upload = func(w http.ResponseWriter, r *http.Request) {
+					if requests.Add(1) == 1 && tt.failFirst {
+						status(http.StatusBadGateway, "")(w, r)
+						return
 					}
-					network := newFixtureNetwork(t, server)
-					runner := NewSpeedtestNetRunner(fixtureConfig(), &memoryServerCatalogueStore{})
-					network.install(runner)
-					mbps = run(t, runner.newAttempt(&st.Server{ID: server.id, URL: "http://" + server.host() + "/speedtest/upload.php"}, false))
-					time.Sleep(libraryWorkerExitDelay)
-				})
-				return mbps
+					time.Sleep(tt.latency)
+					receive(w, r)
+				}
+				return server
 			}
-
-			library := measure(func(t *testing.T, attempt *speedtestNetAttempt) float64 {
+			var library float64
+			withUploadAttempt(t, server(), fixtureConfig(), func(t *testing.T, attempt *speedtestNetAttempt) {
 				require.NoError(t, attempt.server.UploadTestContext(t.Context()))
-				return attempt.server.ULSpeed.Mbps()
-			})
-			got := measure(func(t *testing.T, attempt *speedtestNetAttempt) float64 {
-				upload, err := attempt.upload(t.Context()).validate()
-				require.NoError(t, err)
-				return upload.mbps
+				library = attempt.server.ULSpeed.Mbps()
 			})
 
+			got, _ := measureUpload(t, server(), fixtureConfig().Connections)
 			assert.Greater(t, got, library*tt.libraryShare, "library: %f Mbps", library)
 			assert.LessOrEqual(t, got, float64(capacity))
 		})
 	}
 }
 
-func TestUnevenLatencyDoesNotFailASlowUpload(t *testing.T) {
-	server := healthyServer("73569", "Hostinger", 1, 0.1)
-	delayUpload(server, func(request int32) time.Duration {
-		if request == 1 {
-			return 1800 * time.Millisecond
-		}
-		return 200 * time.Millisecond
+func TestSlowUploadSurvivesSlowAnswers(t *testing.T) {
+	tests := []struct {
+		name        string
+		mbps        float64
+		connections int
+		first, rest time.Duration
+		minimum     float64
+	}{
+		{"0.1 Mbps, slow first answer", 0.1, 8, 1800 * time.Millisecond, 200 * time.Millisecond, 0.01},
+		{"0.1 Mbps, slow first answer, 1 connection", 0.1, 1, 1800 * time.Millisecond, 200 * time.Millisecond, 0.01},
+		{"0.1 Mbps, slow later answers", 0.1, 8, 200 * time.Millisecond, 1800 * time.Millisecond, 0.01},
+		{"0.3 Mbps, very slow first answer", 0.3, 8, 3 * time.Second, 100 * time.Millisecond, 0.05},
+		{"3 Mbps, 2 connections", 3, 2, 3 * time.Second, 3 * time.Second, 0.3},
+		{"3 Mbps, 8 connections", 3, 8, 3 * time.Second, 3 * time.Second, 0.3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := healthyServer("73569", "Hostinger", 1, tt.mbps)
+			delayUpload(server, func(request int32) time.Duration {
+				if request == 1 {
+					return tt.first
+				}
+				return tt.rest
+			})
+			got, _ := measureUpload(t, server, tt.connections)
+			assert.Greater(t, got, tt.minimum)
+			assert.LessOrEqual(t, got, tt.mbps)
+		})
+	}
+}
+
+func TestStalledUploadProbesAreAbandoned(t *testing.T) {
+	tests := []struct {
+		name        string
+		latency     time.Duration
+		lastStalled int32
+		limit       time.Duration
+	}{
+		{"one at a time", 0, 2, 25 * time.Second},
+		{"in parallel", time.Second, 3, 20 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := healthyServer("73569", "Hostinger", 1, 100)
+			delayUpload(server, func(request int32) time.Duration {
+				if request > 1 && request <= tt.lastStalled {
+					return time.Minute
+				}
+				return tt.latency
+			})
+			got, elapsed := measureUpload(t, server, 8)
+			assert.Greater(t, got, 5.0)
+			assert.Less(t, elapsed, tt.limit)
+		})
+	}
+}
+
+func TestUploadKeepsToTheConfiguredConnections(t *testing.T) {
+	for _, connections := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("%d connections", connections), func(t *testing.T) {
+			server := healthyServer("73569", "Hostinger", 1, 100)
+			delayUpload(server, func(int32) time.Duration { return time.Second })
+			receive := server.upload
+			var active, peak atomic.Int32
+			server.upload = func(w http.ResponseWriter, r *http.Request) {
+				if now := active.Add(1); now > peak.Load() {
+					peak.Store(now)
+				}
+				defer active.Add(-1)
+				receive(w, r)
+			}
+			measureUpload(t, server, connections)
+			assert.EqualValues(t, connections, peak.Load())
+		})
+	}
+}
+
+func TestUploadTimeoutDuringProbesEndsTheTest(t *testing.T) {
+	server := healthyServer("73569", "Hostinger", 1, 100)
+	delayUpload(server, func(int32) time.Duration { return 5 * time.Second })
+	cfg := fixtureConfig()
+	cfg.Timeout = 2
+	withUploadAttempt(t, server, cfg, func(t *testing.T, attempt *speedtestNetAttempt) {
+		started := time.Now()
+		_, err := attempt.upload(t.Context()).validate()
+		require.ErrorContains(t, err, "timed out after 2s")
+		assert.Less(t, time.Since(started), 3*time.Second)
 	})
-	withServiceFixture(t, fixtureConfig(), []*fixtureServer{server}, func(t *testing.T, fixture *serviceFixture) {
-		result, err := fixture.service.RunTest(t.Context(), &types.TestOptions{EnableUpload: true})
-		require.NoError(t, err)
-		fixture.requireSingleSuccess(t, result)
-		assert.LessOrEqual(t, result.UploadSpeed, 0.1)
-	})
+}
+
+func TestCancelledUploadDropsUnsentData(t *testing.T) {
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	client := newSpeedtestNetClient(1, nil)
+	conn, err := client.transport.DialContext(t.Context(), "tcp", listener.Addr().String())
+	require.NoError(t, err)
+	peer, err := listener.Accept()
+	require.NoError(t, err)
+	defer peer.Close()
+
+	require.NoError(t, conn.SetWriteDeadline(time.Now().Add(100*time.Millisecond)))
+	for err == nil {
+		_, err = conn.Write(make([]byte, 1<<20))
+	}
+	require.NoError(t, conn.Close())
+	_, err = io.Copy(io.Discard, peer)
+	assert.ErrorIs(t, err, syscall.ECONNRESET)
 }
 
 func TestEveryPhaseUsesTheServerResolvedBeforeThePing(t *testing.T) {

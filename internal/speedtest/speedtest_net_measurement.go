@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -23,10 +24,14 @@ import (
 
 const (
 	minUploadChunk       = 4 << 10
+	mediumUploadProbe    = 64 << 10
 	libraryUploadChunk   = 999_490
 	uploadChunkGrowth    = 4
 	uploadProbes         = 4
-	uploadProbeLimit     = 3500 * time.Millisecond
+	uploadProbeTarget    = 3500 * time.Millisecond
+	uploadProbeLimit     = 8 * time.Second
+	uploadProbeWindow    = 2 * time.Second
+	slowProbeDelay       = 500 * time.Millisecond
 	minTransferDivisor   = 16
 	uploadGrowthLimit    = time.Second
 	uploadRoundTarget    = 3 * time.Second
@@ -269,6 +274,9 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 
 	var chunk atomic.Int64
 	initialChunk, latency := a.probeUpload(ctx)
+	if err := phaseError(ctx, a.transferTimeout, nil); err != nil {
+		return rawTransfer{err: err, lastFailure: a.responses.takeFailure()}
+	}
 	chunk.Store(initialChunk)
 
 	a.client.SetCallbackUpload(a.transferProgress("upload"))
@@ -297,6 +305,7 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 type uploadProbe struct {
 	size    int64
 	elapsed time.Duration
+	err     error
 }
 
 // transferTime estimates the part of elapsed that grows with the size. It assumes that p and smaller
@@ -307,18 +316,52 @@ func (p uploadProbe) transferTime(smaller uploadProbe) time.Duration {
 }
 
 // probeUpload returns the size of the first measured upload requests and the estimated request latency.
-// Requests of that size finish during the capture even if the latency estimate is wrong.
+// It sends one probe at a time while the server answers quickly. If the first answer is slow, it sends
+// the larger probes in parallel, but never more requests at once than the configured connections.
 func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, latency time.Duration) {
+	workers := a.connections
+	if workers < 1 {
+		workers = min(runtime.NumCPU(), defaultUploadWorkers)
+	}
+	ctx, cancel := context.WithTimeout(ctx, uploadProbeLimit)
+	defer cancel()
+
+	started := time.Now()
+	results := make(chan uploadProbe, uploadProbes)
+	send := func(size int64) {
+		go func() {
+			sent := time.Now()
+			err := a.sendUpload(ctx, size)
+			results <- uploadProbe{size: size, elapsed: max(time.Since(sent), time.Millisecond), err: err}
+		}()
+	}
+
 	var roundBytes float64
 	var fastest uploadProbe
 	size := int64(minUploadChunk)
-	probesStarted := time.Now()
 	for range uploadProbes {
-		started := time.Now()
-		if err := a.sendUpload(ctx, size); err != nil {
+		send(size)
+		var slow <-chan time.Time
+		if workers > 1 && fastest.size == 0 {
+			slow = time.After(slowProbeDelay)
+		}
+		var probe uploadProbe
+		select {
+		case probe = <-results:
+		case <-slow:
+			send(mediumUploadProbe)
+			pending := 2
+			if workers > pending {
+				send(libraryUploadChunk)
+				pending++
+			}
+			roundBytes, latency = estimateRound(collectProbes(results, pending, started, cancel))
+			return uploadChunkFor(roundBytes, workers), latency
+		}
+		if probe.err != nil {
 			continue
 		}
-		probe := uploadProbe{size: size, elapsed: max(time.Since(started), time.Millisecond)}
+
 		transfer := probe.transferTime(fastest)
 		latency = probe.elapsed - transfer
 		roundBytes = float64(size) * min(
@@ -327,7 +370,7 @@ func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, lat
 		)
 
 		hasReference := fastest.size > 0
-		if hasReference && (transfer >= uploadGrowthLimit || time.Since(probesStarted) >= uploadProbeLimit) {
+		if hasReference && (transfer >= uploadGrowthLimit || time.Since(started) >= uploadProbeTarget) {
 			break
 		}
 		if !hasReference || probe.elapsed < fastest.elapsed {
@@ -335,13 +378,56 @@ func (a *speedtestNetAttempt) probeUpload(ctx context.Context) (chunk int64, lat
 		}
 		size *= uploadChunkGrowth
 	}
+	return uploadChunkFor(roundBytes, workers), latency
+}
 
-	workers := a.connections
-	if workers < 1 {
-		workers = min(runtime.NumCPU(), defaultUploadWorkers)
+func uploadChunkFor(roundBytes float64, workers int) int64 {
+	return min(max(int64(roundBytes/float64(workers)), minUploadChunk), libraryUploadChunk)
+}
+
+// collectProbes cancels the probes a short time after the first success. It receives one result
+// for each pending probe, so no probe is active when it returns.
+func collectProbes(results <-chan uploadProbe, pending int, started time.Time, cancel context.CancelFunc) []uploadProbe {
+	var confirmed []uploadProbe
+	var window <-chan time.Time
+	for pending > 0 {
+		select {
+		case probe := <-results:
+			pending--
+			if probe.err != nil {
+				continue
+			}
+			confirmed = append(confirmed, probe)
+			if window == nil {
+				window = time.After(max(uploadProbeWindow, uploadProbeTarget-time.Since(started)))
+			}
+		case <-window:
+			cancel()
+		}
 	}
-	perWorker := int64(roundBytes / float64(workers))
-	return min(max(perWorker, minUploadChunk), libraryUploadChunk), latency
+	return confirmed
+}
+
+// estimateRound sizes a round from probes that ran in parallel. The limit counts all elapsed time
+// as transfer time, so uneven latency cannot make a slow link look fast.
+func estimateRound(confirmed []uploadProbe) (roundBytes float64, latency time.Duration) {
+	if len(confirmed) == 0 {
+		return 0, 0
+	}
+	var bytes int64
+	fastest, slowest := confirmed[0].elapsed, confirmed[0].elapsed
+	for _, probe := range confirmed {
+		bytes += probe.size
+		fastest, slowest = min(fastest, probe.elapsed), max(slowest, probe.elapsed)
+	}
+	transfer := max(slowest-fastest, slowest/minTransferDivisor)
+	if len(confirmed) == 1 {
+		transfer = slowest / 2 // One probe cannot separate latency from transfer time.
+	}
+	return float64(bytes) * min(
+		uploadRoundTarget.Seconds()/transfer.Seconds(),
+		uploadRoundLimit.Seconds()/slowest.Seconds(),
+	), slowest - transfer
 }
 
 func (a *speedtestNetAttempt) sendUpload(ctx context.Context, size int64) (err error) {
@@ -472,7 +558,22 @@ func newSpeedtestNetClient(connections int, configureTransport func(*http.Transp
 	if configureTransport != nil {
 		configureTransport(userConfig.T)
 	}
+	userConfig.T.DialContext = discardUnsentOnClose(userConfig.T.DialContext)
 	return &speedtestNetClient{Speedtest: library, http: httpClient, transport: userConfig.T}
+}
+
+type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+// discardUnsentOnClose drops the data that the kernel still holds for a cancelled upload. Without it,
+// that data uses a slow uplink for several seconds after the cancellation.
+func discardUnsentOnClose(dial dialFunc) dialFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			_ = tcp.SetLinger(0)
+		}
+		return conn, err
+	}
 }
 
 func detachSpeedtestLibraryFromDefaultClient() {
