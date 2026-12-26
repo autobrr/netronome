@@ -575,16 +575,21 @@ func TestUploadKeepsToTheConfiguredConnections(t *testing.T) {
 			server := healthyServer("73569", "Hostinger", 1, 100)
 			delayUpload(server, func(int32) time.Duration { return time.Second })
 			receive := server.upload
-			var active, peak atomic.Int32
+			var active atomic.Int32
+			var reachedLimit, exceededLimit atomic.Bool
 			server.upload = func(w http.ResponseWriter, r *http.Request) {
-				if now := active.Add(1); now > peak.Load() {
-					peak.Store(now)
+				switch now := int(active.Add(1)); {
+				case now == connections:
+					reachedLimit.Store(true)
+				case now > connections:
+					exceededLimit.Store(true)
 				}
 				defer active.Add(-1)
 				receive(w, r)
 			}
 			measureUpload(t, server, connections)
-			assert.EqualValues(t, connections, peak.Load())
+			assert.True(t, reachedLimit.Load())
+			assert.False(t, exceededLimit.Load())
 		})
 	}
 }
@@ -602,24 +607,36 @@ func TestUploadTimeoutDuringProbesEndsTheTest(t *testing.T) {
 	})
 }
 
-func TestCancelledUploadDropsUnsentData(t *testing.T) {
-	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
-	client := newSpeedtestNetClient(1, nil)
-	conn, err := client.transport.DialContext(t.Context(), "tcp", listener.Addr().String())
-	require.NoError(t, err)
-	peer, err := listener.Accept()
-	require.NoError(t, err)
-	defer peer.Close()
-
-	require.NoError(t, conn.SetWriteDeadline(time.Now().Add(100*time.Millisecond)))
-	for err == nil {
-		_, err = conn.Write(make([]byte, 1<<20))
+func TestOnlyMeasurementConnectionsDropUnsentData(t *testing.T) {
+	runner := NewSpeedtestNetRunner(fixtureConfig(), &memoryServerCatalogueStore{})
+	tests := []struct {
+		name    string
+		client  *speedtestNetClient
+		readErr error
+	}{
+		{"measurement", runner.newAttempt(&st.Server{}, false).client, syscall.ECONNRESET},
+		{"discovery", newSpeedtestNetClient(1, nil), nil},
 	}
-	require.NoError(t, conn.Close())
-	_, err = io.Copy(io.Discard, peer)
-	assert.ErrorIs(t, err, syscall.ECONNRESET)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer listener.Close()
+			conn, err := tt.client.transport.DialContext(t.Context(), "tcp", listener.Addr().String())
+			require.NoError(t, err)
+			peer, err := listener.Accept()
+			require.NoError(t, err)
+			defer peer.Close()
+
+			require.NoError(t, conn.SetWriteDeadline(time.Now().Add(100*time.Millisecond)))
+			for err == nil {
+				_, err = conn.Write(make([]byte, 1<<20))
+			}
+			require.NoError(t, conn.Close())
+			_, err = io.Copy(io.Discard, peer)
+			assert.ErrorIs(t, err, tt.readErr)
+		})
+	}
 }
 
 func TestEveryPhaseUsesTheServerResolvedBeforeThePing(t *testing.T) {

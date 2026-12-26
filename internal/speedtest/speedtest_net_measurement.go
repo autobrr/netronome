@@ -160,6 +160,7 @@ type speedtestNetAttempt struct {
 
 func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, isScheduled bool) *speedtestNetAttempt {
 	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
+	client.transport.DialContext = discardUnsentOnClose(client.transport.DialContext)
 	responses := &measurementTransport{next: client.http.Transport}
 	client.http.Transport = responses
 	client.http.CheckRedirect = checkMeasurementRedirect
@@ -558,7 +559,6 @@ func newSpeedtestNetClient(connections int, configureTransport func(*http.Transp
 	if configureTransport != nil {
 		configureTransport(userConfig.T)
 	}
-	userConfig.T.DialContext = discardUnsentOnClose(userConfig.T.DialContext)
 	return &speedtestNetClient{Speedtest: library, http: httpClient, transport: userConfig.T}
 }
 
