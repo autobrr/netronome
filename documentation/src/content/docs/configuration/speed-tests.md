@@ -19,7 +19,7 @@ You select the provider and the server in the web interface. The keys on this pa
 
   If the download test or the upload test reaches the limit, the full Speedtest.net test fails. Each test measures the data transfer for up to 15 seconds.
 
-  Before Netronome measures the upload speed, it sends up to four small uploads to select the request size. The upload time limit includes the time for these uploads. On a connection with low speed or high latency, they can take about 8 seconds.
+  Before Netronome measures the upload speed, it sends test requests to select the upload size. The upload time limit includes the time for these requests. On a connection with low speed or high latency, they can take about 8 seconds.
 
   If you set the limit below 25 seconds, the test can fail even when the connection works correctly.
 
@@ -50,7 +50,7 @@ The server list shows the Speedtest.net servers, nearest first. Netronome keeps 
 
 To use a server that is not in the list, type its ID in the Server ID field and add it. Netronome then asks Speedtest.net for the server with that ID.
 
-Some servers redirect their HTTP address to HTTPS. Before the test starts, Netronome follows the redirects and uses the final address for the full test.
+Some servers redirect HTTP requests to HTTPS. Before the test starts, Netronome follows redirects to find the initial address for the test.
 
 Netronome uses the selected Speedtest.net server ID for the full test. The server can redirect individual requests to other addresses. Netronome saves the result under the selected ID.
 
