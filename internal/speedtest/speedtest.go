@@ -4,7 +4,9 @@
 package speedtest
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/rs/zerolog/log"
@@ -107,12 +109,12 @@ func (s *service) RunIperfTest(ctx context.Context, opts *types.TestOptions) (*t
 func (s *service) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
 	result, err := s.runTest(ctx, opts)
 	if err != nil {
-		s.notifyFailure(opts)
+		s.notifyFailure(opts, err)
 	}
 	return result, err
 }
 
-func (s *service) notifyFailure(opts *types.TestOptions) {
+func (s *service) notifyFailure(opts *types.TestOptions, err error) {
 	if s.notifier == nil {
 		return
 	}
@@ -129,6 +131,11 @@ func (s *service) notifyFailure(opts *types.TestOptions) {
 		failed.Provider = "iperf"
 	} else if opts.UseLibrespeed {
 		failed.Provider = "librespeed"
+	}
+	if failure, ok := errors.AsType[*speedtestNetError](err); ok {
+		failed.ServerName = cmp.Or(failure.server(), failed.ServerName)
+		failed.FailedPhase = string(failure.Phase)
+		failed.FailureReason = failure.Reason.Error()
 	}
 
 	if err := s.notifier.SendSpeedTestNotification(failed); err != nil {
@@ -193,9 +200,25 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 		return nil, fmt.Errorf("speedtest.net test failed: %w", err)
 	}
 
-	// Save the result
 	if err := s.resultHandler.SaveResult(ctx, result, "speedtest", opts); err != nil {
-		log.Error().Err(err).Msg("Failed to save speedtest.net result")
+		return nil, fmt.Errorf("speedtest.net test failed: %w", &speedtestNetError{
+			ServerID:   result.ServerID,
+			ServerName: result.Server,
+			ServerHost: result.ServerHost,
+			Phase:      phaseStorage,
+			Reason:     err,
+		})
+	}
+	if s.broadcastUpdate != nil {
+		s.broadcastUpdate(types.SpeedUpdate{
+			Type:        "complete",
+			ServerName:  result.Server,
+			Speed:       result.UploadSpeed,
+			Progress:    100,
+			IsComplete:  true,
+			IsScheduled: opts.IsScheduled,
+			TestType:    "speedtest",
+		})
 	}
 
 	return result, nil
