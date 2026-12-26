@@ -116,7 +116,17 @@ Each event belongs to a category. An event with a unit supports a threshold.
 
 Notes on some events:
 
-- Speed Test Failed: Netronome sends this event only for a test that you start in the web interface.
+- Speed Test Failed: Netronome sends this event once for each failed test with any of the three providers. This applies to scheduled tests. It also applies to tests that you start in the web interface or through the application programming interface (API).
+
+  For Speedtest.net, the message names the speed test server and the part of the test that failed, for example the upload test. The message gives the reason, for example `HTTP 500 Internal Server Error`.
+
+  If a Speedtest.net test fails, Netronome skips these events for that test:
+
+  - Speed Test Complete
+  - High Ping
+  - Low Download Speed
+  - Low Upload Speed
+
 - Low Disk Space: the value is the used space, in percent, of the fullest disk on the agent.
 - High Bandwidth Usage: the value is the sum of the receive and send rates of the agent.
 - Agent events with a threshold: Netronome sends at most one notification for each metric of each agent in one hour.

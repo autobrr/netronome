@@ -6,6 +6,7 @@ package speedtest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -100,14 +101,21 @@ func TestAutomaticRunsNeverStoreABrokenServer(t *testing.T) {
 }
 
 func TestSlowConnectionsStillProduceAResult(t *testing.T) {
-	for name, mbps := range map[string]float64{"0.1 Mbps": 0.1, "3 Mbps": 3, "20 Mbps": 20} {
-		t.Run(name, func(t *testing.T) {
-			servers := []*fixtureServer{healthyServer("73569", "Hostinger", 1, mbps)}
-			withServiceFixture(t, fixtureConfig(), servers, func(t *testing.T, fixture *serviceFixture) {
+	tests := []struct {
+		mbps        float64
+		connections int
+	}{
+		{0.1, 8}, {3, 8}, {10, 32}, {20, 8},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%g Mbps over %d connections", tt.mbps, tt.connections), func(t *testing.T) {
+			servers := []*fixtureServer{healthyServer("73569", "Hostinger", 1, tt.mbps)}
+			cfg := config.SpeedTestConfig{Timeout: 30, Connections: tt.connections}
+			withServiceFixture(t, cfg, servers, func(t *testing.T, fixture *serviceFixture) {
 				result, err := fixture.service.RunTest(t.Context(), fullTest())
 				require.NoError(t, err)
-				assert.InEpsilon(t, mbps, result.DownloadSpeed, 0.35)
-				assert.InEpsilon(t, mbps, result.UploadSpeed, 0.35)
+				assert.InEpsilon(t, tt.mbps, result.DownloadSpeed, 0.35)
+				assert.InEpsilon(t, tt.mbps, result.UploadSpeed, 0.35)
 				fixture.requireSingleSuccess(t, result)
 				for _, event := range thresholdEvents {
 					assert.Equal(t, 1, fixture.eventCount(event), event)
