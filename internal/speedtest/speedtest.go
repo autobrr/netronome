@@ -230,7 +230,7 @@ func (s *service) broadcastSpeedtestNetCompletion(result *Result, opts *types.Te
 		IsScheduled: opts.IsScheduled,
 		TestType:    "speedtest",
 	}
-	if opts.IsScheduled && !opts.EnableUpload {
+	if opts.EnableDownload && !opts.EnableUpload {
 		update.Type, update.Speed = "download", result.DownloadSpeed
 	}
 	s.broadcastUpdate(update)

@@ -247,16 +247,19 @@ func TestDisabledDirectionsAreIgnored(t *testing.T) {
 	}
 }
 
-func TestScheduledRunFinalUpdate(t *testing.T) {
+func TestFinalUpdate(t *testing.T) {
 	tests := []struct {
 		name       string
 		options    *types.TestOptions
 		updateType string
 		isComplete bool
 	}{
-		{"ping only", &types.TestOptions{IsScheduled: true}, "ping", false},
-		{"download only", &types.TestOptions{IsScheduled: true, EnableDownload: true}, "download", true},
-		{"full test", &types.TestOptions{IsScheduled: true, EnableDownload: true, EnableUpload: true}, "complete", true},
+		{"scheduled ping only", &types.TestOptions{IsScheduled: true}, "ping", false},
+		{"scheduled download only", &types.TestOptions{IsScheduled: true, EnableDownload: true}, "download", true},
+		{"scheduled full test", &types.TestOptions{IsScheduled: true, EnableDownload: true, EnableUpload: true}, "complete", true},
+		{"manual ping only", &types.TestOptions{}, "complete", true},
+		{"manual download only", &types.TestOptions{EnableDownload: true}, "download", true},
+		{"manual full test", fullTest(), "complete", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -269,7 +272,7 @@ func TestScheduledRunFinalUpdate(t *testing.T) {
 				last := fixture.network.lastUpdate()
 				assert.Equal(t, tt.updateType, last.Type)
 				assert.Equal(t, tt.isComplete, last.IsComplete)
-				assert.True(t, last.IsScheduled)
+				assert.Equal(t, tt.options.IsScheduled, last.IsScheduled)
 				if tt.updateType == "download" {
 					assert.InDelta(t, result.DownloadSpeed, last.Speed, 1e-9)
 				}
