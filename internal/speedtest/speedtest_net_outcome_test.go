@@ -163,7 +163,7 @@ func TestInvalidMeasurementsFailTheWholeRun(t *testing.T) {
 		},
 		{name: "refused connections", sabotage: func(s *fixtureServer) { s.refused = true }, phase: "ping", reason: "connection refused"},
 		{name: "ping without redirect target", sabotage: func(s *fixtureServer) { s.ping = status(302, "") }, phase: "ping", reason: "HTTP 302"},
-		{name: "expired ping", sabotage: func(s *fixtureServer) { s.ping = failAfter(discoveryAndWarmUpPings, hang) }, timeout: 5, phase: "ping", reason: "timed out after 5s"},
+		{name: "expired ping", sabotage: func(s *fixtureServer) { s.ping = failAfter(discoveryAndWarmUpPings, hang) }, timeout: 5, phase: "ping", reason: "timed out after 30s"},
 		{name: "empty HTTP 500 downloads", sabotage: func(s *fixtureServer) { s.download = status(500, "") }, phase: "download", reason: "HTTP 500"},
 		{name: "nonempty HTTP 500 downloads", sabotage: func(s *fixtureServer) { s.download = status(500, largeError) }, phase: "download", reason: "HTTP 500"},
 		{name: "empty HTTP 200 downloads", sabotage: func(s *fixtureServer) { s.download = status(200, "") }, phase: "download", reason: "no data was transferred"},
@@ -242,6 +242,19 @@ func TestDisabledDirectionsAreIgnored(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPingOnlyRunIgnoresTheTransferLimit(t *testing.T) {
+	servers := []*fixtureServer{healthyServer("73569", "Hostinger", 1, 8)}
+	cfg := config.SpeedTestConfig{Timeout: 1, Connections: 2}
+	withServiceFixture(t, cfg, servers, func(t *testing.T, fixture *serviceFixture) {
+		started := time.Now()
+		result, err := fixture.service.RunTest(t.Context(), &types.TestOptions{IsScheduled: true})
+		require.NoError(t, err)
+		assert.Greater(t, time.Since(started), 2*time.Second)
+		stored := fixture.requireSingleSuccess(t, result)
+		assert.True(t, stored.IsScheduled)
+	})
 }
 
 func TestExplicitBrokenServerIsNotReplaced(t *testing.T) {

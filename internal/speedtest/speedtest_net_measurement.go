@@ -31,6 +31,7 @@ const (
 	defaultUploadWorkers = 8
 	maxRedirects         = 10
 
+	pingTimeout           = serverCatalogueFetchTimeout
 	expiredRequestBackoff = 10 * time.Millisecond
 )
 
@@ -148,12 +149,12 @@ func (m speedtestNetMeasurement) result() *Result {
 }
 
 type speedtestNetAttempt struct {
-	server       *st.Server
-	client       *speedtestNetClient
-	responses    *measurementTransport
-	phaseTimeout time.Duration
-	connections  int
-	progress     func(types.SpeedUpdate)
+	server          *st.Server
+	client          *speedtestNetClient
+	responses       *measurementTransport
+	transferTimeout time.Duration
+	connections     int
+	progress        func(types.SpeedUpdate)
 }
 
 func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, isScheduled bool) *speedtestNetAttempt {
@@ -168,11 +169,11 @@ func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, isScheduled bool) *
 	server.Jitter = 0
 
 	return &speedtestNetAttempt{
-		server:       &server,
-		client:       client,
-		responses:    responses,
-		phaseTimeout: time.Duration(r.config.Timeout) * time.Second,
-		connections:  r.config.Connections,
+		server:          &server,
+		client:          client,
+		responses:       responses,
+		transferTimeout: time.Duration(r.config.Timeout) * time.Second,
+		connections:     r.config.Connections,
 		progress: func(update types.SpeedUpdate) {
 			if r.progressCallback == nil {
 				return
@@ -223,19 +224,19 @@ func (a *speedtestNetAttempt) fail(phase speedtestNetPhase, reason error) error 
 	}
 }
 
-func (a *speedtestNetAttempt) phaseContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), a.phaseTimeout)
+func phaseContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }
 
-func (a *speedtestNetAttempt) phaseError(ctx context.Context, err error) error {
+func phaseError(ctx context.Context, timeout time.Duration, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("timed out after %s", a.phaseTimeout)
+		return fmt.Errorf("timed out after %s", timeout)
 	}
 	return err
 }
 
 func (a *speedtestNetAttempt) ping(ctx context.Context) rawPing {
-	ctx, cancel := a.phaseContext(ctx)
+	ctx, cancel := phaseContext(ctx, pingTimeout)
 	defer cancel()
 
 	err := a.server.PingTestContext(ctx, func(latency time.Duration) {
@@ -247,13 +248,13 @@ func (a *speedtestNetAttempt) ping(ctx context.Context) rawPing {
 	return rawPing{
 		latency:     a.server.Latency,
 		jitter:      a.server.Jitter,
-		err:         a.phaseError(ctx, err),
+		err:         phaseError(ctx, pingTimeout, err),
 		lastFailure: a.responses.takeFailure(),
 	}
 }
 
 func (a *speedtestNetAttempt) download(ctx context.Context) rawTransfer {
-	ctx, cancel := a.phaseContext(ctx)
+	ctx, cancel := phaseContext(ctx, a.transferTimeout)
 	defer cancel()
 
 	a.client.SetCallbackDownload(a.transferProgress("download"))
@@ -261,13 +262,13 @@ func (a *speedtestNetAttempt) download(ctx context.Context) rawTransfer {
 	return rawTransfer{
 		bytes:       a.client.GetTotalDownload(),
 		rate:        a.server.DLSpeed,
-		err:         a.phaseError(ctx, err),
+		err:         phaseError(ctx, a.transferTimeout, err),
 		lastFailure: a.responses.takeFailure(),
 	}
 }
 
 func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
-	ctx, cancel := a.phaseContext(ctx)
+	ctx, cancel := phaseContext(ctx, a.transferTimeout)
 	defer cancel()
 
 	resolveServerURL(ctx, a.client.http, a.server)
@@ -292,7 +293,7 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 	return rawTransfer{
 		bytes:       a.client.GetTotalUpload(),
 		rate:        st.ByteRate(a.client.GetEWMAUploadRate()),
-		err:         a.phaseError(ctx, nil),
+		err:         phaseError(ctx, a.transferTimeout, nil),
 		lastFailure: a.responses.takeFailure(),
 	}
 }
