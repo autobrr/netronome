@@ -108,7 +108,7 @@ func (p rawPing) validate() (validPing, error) {
 		return validPing{}, p.err
 	}
 	if p.latency <= 0 {
-		return validPing{}, withLastFailure(errors.New("no successful ping response"), p.lastFailure)
+		return validPing{}, &measurementError{summary: "no successful ping response", cause: p.lastFailure}
 	}
 	return validPing{latency: p.latency, jitter: p.jitter}, nil
 }
@@ -118,20 +118,13 @@ func (t rawTransfer) validate() (validTransfer, error) {
 		return validTransfer{}, t.err
 	}
 	if t.bytes <= 0 {
-		return validTransfer{}, withLastFailure(errors.New("no data was transferred"), t.lastFailure)
+		return validTransfer{}, &measurementError{summary: "no data was transferred", cause: t.lastFailure}
 	}
 	mbps := t.rate.Mbps()
 	if mbps <= 0 || math.IsNaN(mbps) || math.IsInf(mbps, 0) {
-		return validTransfer{}, withLastFailure(fmt.Errorf("invalid rate of %f Mbps", mbps), t.lastFailure)
+		return validTransfer{}, &measurementError{summary: fmt.Sprintf("invalid rate of %f Mbps", mbps), cause: t.lastFailure}
 	}
 	return validTransfer{mbps: mbps}, nil
-}
-
-func withLastFailure(err, lastFailure error) error {
-	if lastFailure == nil {
-		return err
-	}
-	return fmt.Errorf("%w: %w", err, lastFailure)
 }
 
 func (m speedtestNetMeasurement) result() *Result {
@@ -230,7 +223,7 @@ func phaseContext(ctx context.Context, timeout time.Duration) (context.Context, 
 
 func phaseError(ctx context.Context, timeout time.Duration, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("timed out after %s", timeout)
+		return failuref("timed out after %s", timeout)
 	}
 	return err
 }
@@ -271,7 +264,6 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 	ctx, cancel := phaseContext(ctx, a.transferTimeout)
 	defer cancel()
 
-	resolveServerURL(ctx, a.client.http, a.server)
 	var chunk atomic.Int64
 	chunk.Store(a.probeUploadChunk(ctx))
 
@@ -313,9 +305,6 @@ func (a *speedtestNetAttempt) probeUploadChunk(ctx context.Context) int64 {
 		}
 		size *= uploadChunkGrowth
 	}
-	if bytesPerSecond == 0 {
-		return libraryUploadChunk
-	}
 
 	workers := a.connections
 	if workers < 1 {
@@ -345,7 +334,7 @@ func (a *speedtestNetAttempt) sendUpload(ctx context.Context, size int64) (err e
 		return err
 	}
 	if !isSuccess(resp) {
-		return fmt.Errorf("HTTP %s", resp.Status)
+		return &httpStatusError{code: resp.StatusCode, status: resp.Status}
 	}
 	return nil
 }
@@ -390,7 +379,7 @@ func (t *measurementTransport) RoundTrip(req *http.Request) (*http.Response, err
 	resp, err := t.next.RoundTrip(req)
 	if err == nil && req.Method != http.MethodHead && !isSuccess(resp) && !isFollowedRedirect(resp) {
 		_ = resp.Body.Close()
-		resp, err = nil, fmt.Errorf("HTTP %s", resp.Status)
+		resp, err = nil, &httpStatusError{code: resp.StatusCode, status: resp.Status}
 	}
 	t.recordFailure(req.Context(), err)
 	return resp, err
@@ -429,10 +418,10 @@ func isFollowedRedirect(resp *http.Response) bool {
 
 func checkMeasurementRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
-		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		return failuref("stopped after %d redirects", maxRedirects)
 	}
 	if via[0].Method == http.MethodPost && req.Method != http.MethodPost {
-		return fmt.Errorf("server redirected the upload to a %s request", req.Method)
+		return failuref("server redirected the upload to a %s request", req.Method)
 	}
 	return nil
 }

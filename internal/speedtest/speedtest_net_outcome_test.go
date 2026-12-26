@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -61,7 +64,6 @@ func (f *serviceFixture) requireSingleSuccess(t *testing.T, result *Result) type
 	assert.InDelta(t, result.UploadSpeed, stored.UploadSpeed, 1e-9)
 	assert.Equal(t, 1, f.eventCount(database.NotificationEventSpeedtestComplete), "completion events")
 	assert.Zero(t, f.eventCount(database.NotificationEventSpeedtestFailed), "failure events")
-	assert.Equal(t, 1, f.network.completedUpdates(), "completed progress updates")
 	return stored
 }
 
@@ -234,11 +236,35 @@ func TestDisabledDirectionsAreIgnored(t *testing.T) {
 				result, err := fixture.service.RunTest(t.Context(), tt.options)
 				require.NoError(t, err)
 				stored := fixture.requireSingleSuccess(t, result)
+				assert.Equal(t, 1, fixture.network.completedUpdates(), "completed progress updates")
 				assert.Equal(t, tt.options.EnableDownload, stored.DownloadSpeed > 0)
 				assert.Equal(t, tt.options.EnableUpload, stored.UploadSpeed > 0)
 				for _, kind := range []string{"download", "upload"} {
 					assert.Equal(t, assert.ObjectsAreEqual([]string{kind}, tt.kinds), fixture.network.requestCount("73569 "+kind) > 0, kind)
 				}
+			})
+		})
+	}
+}
+
+func TestScheduledRunWithoutUploadSendsNoCompletionUpdate(t *testing.T) {
+	tests := []struct {
+		name      string
+		options   *types.TestOptions
+		completed int
+	}{
+		{"ping only", &types.TestOptions{IsScheduled: true}, 0},
+		{"download only", &types.TestOptions{IsScheduled: true, EnableDownload: true}, 0},
+		{"full test", &types.TestOptions{IsScheduled: true, EnableDownload: true, EnableUpload: true}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			servers := []*fixtureServer{healthyServer("73569", "Hostinger", 1, 8)}
+			withServiceFixture(t, fixtureConfig(), servers, func(t *testing.T, fixture *serviceFixture) {
+				result, err := fixture.service.RunTest(t.Context(), tt.options)
+				require.NoError(t, err)
+				fixture.requireSingleSuccess(t, result)
+				assert.Equal(t, tt.completed, fixture.network.completedUpdates())
 			})
 		})
 	}
@@ -363,6 +389,71 @@ func TestRedirectedServersStillWork(t *testing.T) {
 	}
 }
 
+func TestUploadSurvivesAFailedFirstRequest(t *testing.T) {
+	for _, mbps := range []float64{0.1, 100} {
+		t.Run(fmt.Sprintf("%g Mbps", mbps), func(t *testing.T) {
+			server := healthyServer("73569", "Hostinger", 1, mbps)
+			receive := server.upload
+			var requests atomic.Int32
+			server.upload = func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 {
+					status(http.StatusBadGateway, "")(w, r)
+					return
+				}
+				receive(w, r)
+			}
+			withServiceFixture(t, fixtureConfig(), []*fixtureServer{server}, func(t *testing.T, fixture *serviceFixture) {
+				result, err := fixture.service.RunTest(t.Context(), &types.TestOptions{EnableUpload: true})
+				require.NoError(t, err)
+				assert.InEpsilon(t, mbps, result.UploadSpeed, 0.35)
+			})
+		})
+	}
+}
+
+func TestEveryPhaseUsesTheServerResolvedBeforeThePing(t *testing.T) {
+	redirect := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://server-2.test:8080"+r.URL.Path)
+		w.WriteHeader(http.StatusFound)
+	}
+	t.Run("a later redirect cannot move the upload", func(t *testing.T) {
+		source, target := healthyServer("1", "Source", 1, 8), healthyServer("2", "Target", 100, 8)
+		var heads atomic.Int32
+		source.head = func(w http.ResponseWriter, r *http.Request) {
+			if heads.Add(1) > 1 {
+				redirect(w, r)
+			}
+		}
+		withServiceFixture(t, fixtureConfig(), []*fixtureServer{source, target}, func(t *testing.T, fixture *serviceFixture) {
+			result, err := fixture.service.RunTest(t.Context(), fullTest())
+			require.NoError(t, err)
+			assert.Equal(t, "1", fixture.requireSingleSuccess(t, result).ServerID)
+			assert.Zero(t, fixture.network.requestCount("2 upload"))
+			assert.Positive(t, fixture.network.requestCount("1 upload"))
+		})
+	})
+	t.Run("one dropped request keeps the redirect", func(t *testing.T) {
+		target := healthyServer("2", "Target", 100, 8)
+		var heads atomic.Int32
+		source := &fixtureServer{
+			id: "1", name: "Paris", sponsor: "Source", distance: 1,
+			ping: redirect, download: redirect, upload: redirect,
+			head: func(w http.ResponseWriter, r *http.Request) {
+				if heads.Add(1) == 1 {
+					panic(http.ErrAbortHandler)
+				}
+				redirect(w, r)
+			},
+		}
+		withServiceFixture(t, fixtureConfig(), []*fixtureServer{source, target}, func(t *testing.T, fixture *serviceFixture) {
+			result, err := fixture.service.RunTest(t.Context(), fullTest())
+			require.NoError(t, err)
+			fixture.requireSingleSuccess(t, result)
+			assert.Positive(t, fixture.network.requestCount("2 upload"))
+		})
+	})
+}
+
 func TestFastUploadsKeepTheLibraryChunkSize(t *testing.T) {
 	server := healthyServer("73569", "Hostinger", 1, 100)
 	receive := server.upload
@@ -402,8 +493,36 @@ func TestUnsavedMeasurementIsAFailedRun(t *testing.T) {
 		result, err := fixture.service.RunTest(t.Context(), fullTest())
 		assert.Nil(t, result)
 		require.ErrorContains(t, err, "disk is full")
-		fixture.requireSingleFailure(t, "Hostinger (73569)", "Phase: **storage**", "disk is full")
+		fixture.requireSingleFailure(t, "Hostinger (73569)", "Phase: **storage**", "Reason: the result was not saved: see the Netronome log")
+		assert.NotContains(t, fixture.events[database.NotificationEventSpeedtestFailed][0], "disk is full")
 	})
+}
+
+func TestAlertReasonOmitsForeignText(t *testing.T) {
+	const foreign = "[Fix it](http://evil.test) @everyone 10.0.0.1"
+	httpFailure := &httpStatusError{code: 500, status: "500 " + foreign}
+	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 3128}, Err: syscall.ECONNREFUSED}
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"status text", httpFailure, "HTTP 500 Internal Server Error"},
+		{"unknown status code", &httpStatusError{code: 599, status: "599 " + foreign}, "HTTP 599"},
+		{"status after a summary", &measurementError{summary: "no data was transferred", cause: httpFailure}, "no data was transferred: HTTP 500 Internal Server Error"},
+		{"wrapped redirect refusal", &url.Error{Op: "Post", URL: foreign, Err: failuref("stopped after %d redirects", 10)}, "stopped after 10 redirects"},
+		{"refused by a private address", &url.Error{Op: "Get", URL: foreign, Err: refused}, "connection refused"},
+		{"lookup", &net.DNSError{Err: foreign, Name: foreign, Server: "10.0.0.1:53"}, "server name lookup failed"},
+		{"timeout", &url.Error{Op: "Get", URL: foreign, Err: context.DeadlineExceeded}, "connection timed out"},
+		{"dropped", &url.Error{Op: "Get", URL: foreign, Err: io.EOF}, "server closed the connection"},
+		{"malformed response", &url.Error{Op: "Get", URL: foreign, Err: errors.New(foreign)}, "see the Netronome log"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, alertReason(tt.err))
+			assert.ErrorContains(t, &speedtestNetError{Phase: phasePing, Reason: tt.err}, tt.err.Error())
+		})
+	}
 }
 
 func TestTransferValidation(t *testing.T) {

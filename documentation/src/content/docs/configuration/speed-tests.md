@@ -17,7 +17,11 @@ You select the provider and the server in the web interface. The keys on this pa
 
 - `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test.
 
-  If the download test or the upload test reaches the limit, the full Speedtest.net test fails. The download test and the upload test can each take up to 15 seconds. If you set the limit below 20 seconds, the test can fail even when the connection works correctly.
+  If the download test or the upload test reaches the limit, the full Speedtest.net test fails. Each test measures the data transfer for up to 15 seconds.
+
+  Before Netronome measures the upload speed, it sends up to four small uploads to select the request size. The upload time limit includes the time for these uploads. On a slow connection, they can take about 5 seconds.
+
+  If you set the limit below 25 seconds, the test can fail even when the connection works correctly.
 
   If you start an iperf3 test in the web interface, Netronome applies this limit to the full iperf3 test.
 
@@ -54,7 +58,7 @@ For Speedtest.net, the ping test and each download or upload test that you enabl
 
 Netronome excludes HTTP error responses from the data transfer and latency measurements.
 
-If any part of the test fails, Netronome saves no result for that test. The history and the charts show a gap at that time. Earlier results stay in the history.
+If any part of the test fails, Netronome saves no result for that test. The history and the charts omit the failed test. Each chart draws a line between the results before and after the failed test. Earlier results stay in the history.
 
 On a slow connection, Netronome can still save a result, for example 0.1 Mbit/s.
 

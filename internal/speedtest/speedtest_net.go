@@ -186,12 +186,12 @@ func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestO
 			return nil, &speedtestNetError{
 				ServerID: requestedID,
 				Phase:    phaseSelection,
-				Reason:   fmt.Errorf("requested server(s) %v not found in public list or by direct lookup", opts.ServerIDs),
+				Reason:   failuref("requested server(s) %v not found in public list or by direct lookup", opts.ServerIDs),
 			}
 		}
 		selectedServer = selectNearestServer(serverList)
 		if selectedServer == nil {
-			return nil, &speedtestNetError{Phase: phaseSelection, Reason: errors.New("no speedtest servers available")}
+			return nil, &speedtestNetError{Phase: phaseSelection, Reason: failuref("no speedtest servers available")}
 		}
 	}
 
@@ -230,7 +230,8 @@ func selectNearestServer(servers []*st.Server) *st.Server {
 // resolveServerURL replaces the server URL with the target of its redirects.
 // Some servers redirect the HTTP URL to HTTPS. The library does not resolve
 // the redirect for ping and download requests, so each one follows it again
-// (showwin/speedtest-go#285). If the request fails, the URL does not change.
+// (showwin/speedtest-go#285). If the request fails twice, the
+// URL does not change.
 func resolveServerURL(ctx context.Context, client *http.Client, server *st.Server) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -240,6 +241,9 @@ func resolveServerURL(ctx context.Context, client *http.Client, server *st.Serve
 		return
 	}
 	resp, err := client.Do(req)
+	if err != nil {
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		log.Debug().Err(err).Str("url", server.URL).Msg("Failed to resolve speedtest server URL")
 		return

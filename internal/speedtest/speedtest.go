@@ -135,7 +135,7 @@ func (s *service) notifyFailure(opts *types.TestOptions, err error) {
 	if failure, ok := errors.AsType[*speedtestNetError](err); ok {
 		failed.ServerName = cmp.Or(failure.server(), failed.ServerName)
 		failed.FailedPhase = string(failure.Phase)
-		failed.FailureReason = failure.Reason.Error()
+		failed.FailureReason = alertReason(failure.Reason)
 	}
 
 	if err := s.notifier.SendSpeedTestNotification(failed); err != nil {
@@ -206,10 +206,11 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 			ServerName: result.Server,
 			ServerHost: result.ServerHost,
 			Phase:      phaseStorage,
-			Reason:     err,
+			Reason:     &measurementError{summary: "the result was not saved", cause: err},
 		})
 	}
-	if s.broadcastUpdate != nil {
+	// All runs share one status slot, so this update can end the progress of an overlapping manual run (#395).
+	if s.broadcastUpdate != nil && (opts.EnableUpload || !opts.IsScheduled) {
 		s.broadcastUpdate(types.SpeedUpdate{
 			Type:        "complete",
 			ServerName:  result.Server,
