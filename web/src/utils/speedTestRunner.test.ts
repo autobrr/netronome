@@ -51,7 +51,9 @@ const startHarness = (t: TestContext) => {
     },
   });
   const announced: string[] = [];
+  let refreshes = 0;
   const handlers = {
+    onSaved: () => refreshes++,
     onSuccess: () => announced.push("completed"),
     onFailure: (error: unknown) => announced.push((error as Error).message),
   };
@@ -62,6 +64,7 @@ const startHarness = (t: TestContext) => {
     unsubscribe,
     polls,
     announced,
+    refreshes: () => refreshes,
     start: (options = fullTest) => {
       const ended = runner.start(options, handlers);
       return { ...requests[requests.length - 1], ended };
@@ -197,21 +200,23 @@ test("a second test cannot start before the first response", async (t) => {
   assert.equal(polls.length, 0);
 });
 
-for (const [response, settle] of [
-  ["success", (request: ReturnType<typeof deferred<SpeedTestOutcome>>) => request.resolve(outcome)],
-  ["failure", (request: ReturnType<typeof deferred<SpeedTestOutcome>>) => request.reject(new Error("cancelled"))],
+for (const [response, expectedRefreshes, settle] of [
+  ["success", 1, (request: ReturnType<typeof deferred<SpeedTestOutcome>>) => request.resolve(outcome)],
+  ["failure", 0, (request: ReturnType<typeof deferred<SpeedTestOutcome>>) => request.reject(new Error("cancelled"))],
 ] as const) {
-  test(`a closed page does not poll or announce a late ${response}`, async (t) => {
-    const { runner, start, polls, announced, unsubscribe } = startHarness(t);
+  test(`a closed page does not poll or announce a late ${response}, but refreshes the saved results`, async (t) => {
+    const { runner, start, polls, announced, refreshes, unsubscribe } = startHarness(t);
     const { request, ended } = start();
     t.mock.timers.tick(2000);
     assert.equal(polls.length, 1);
     unsubscribe();
     t.mock.timers.tick(10_000);
     assert.equal(polls.length, 1);
+    assert.equal(refreshes(), 0);
     settle(request);
     await ended;
     assert.deepEqual(announced, []);
+    assert.equal(refreshes(), expectedRefreshes);
     assert.equal(runner.getRun(), null);
   });
 }

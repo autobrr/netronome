@@ -311,9 +311,11 @@ export default function Main({ isPublic = false }: MainProps) {
       isPublicServer: testType === "librespeed" ? (selectedServers[0]?.isPublic ?? false) : false,
     };
     await speedTestRunner.start(testOptions, {
-      onSuccess: (outcome) => {
+      onSaved: () => {
         queryClient.invalidateQueries({ queryKey: ["history"] });
         queryClient.invalidateQueries({ queryKey: ["history-chart"] });
+      },
+      onSuccess: (outcome) => {
         showToast("Speed test completed", "success", {
           description: describeSpeeds(testOptions, outcome),
           className: "speed-test-result",

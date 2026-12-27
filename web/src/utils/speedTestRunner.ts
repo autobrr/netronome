@@ -14,6 +14,7 @@ interface SpeedTestApi {
 }
 
 interface OutcomeHandlers {
+  onSaved(): void;
   onSuccess(outcome: SpeedTestOutcome): void;
   onFailure(error: unknown): void;
 }
@@ -56,7 +57,8 @@ const createRunId = () =>
 
 /**
  * Runs one speed test at a time and follows its progress. Only the response to the test request ends a run and
- * calls an outcome handler. Without a subscriber, for example after a sign-out, it does not poll or call a handler.
+ * calls an outcome handler. Without a subscriber, for example after a sign-out, it does not poll, and it calls only
+ * onSaved, which tells that a successful test added a result.
  */
 export const createSpeedTestRunner = (api: SpeedTestApi) => {
   let run: SpeedTestRun | null = null;
@@ -74,7 +76,7 @@ export const createSpeedTestRunner = (api: SpeedTestApi) => {
       };
     },
     getRun: () => run,
-    start: async (options: SpeedTestOptions, { onSuccess, onFailure }: OutcomeHandlers) => {
+    start: async (options: SpeedTestOptions, { onSaved, onSuccess, onFailure }: OutcomeHandlers) => {
       if (run) throw new Error("A speed test is already running");
       const id = createRunId();
       let shownRevision = 0;
@@ -99,7 +101,10 @@ export const createSpeedTestRunner = (api: SpeedTestApi) => {
         if (listeners.size > 0) announce();
       };
       await api.runSpeedTest(options, id).then(
-        (outcome) => end(() => onSuccess(outcome)),
+        (outcome) => {
+          onSaved();
+          end(() => onSuccess(outcome));
+        },
         (error: unknown) => end(() => onFailure(error)),
       );
     },
