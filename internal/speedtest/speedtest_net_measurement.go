@@ -43,6 +43,8 @@ const (
 	defaultUploadWorkers = 8
 	maxRedirects         = 10
 
+	measurementUserAgent = "Mozilla/5.0 (compatible; Netronome; +https://netrono.me)"
+
 	pingTimeout           = serverCatalogueFetchTimeout
 	expiredRequestBackoff = 10 * time.Millisecond
 )
@@ -196,7 +198,7 @@ type speedtestNetAttempt struct {
 }
 
 func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, progress *runProgress) *speedtestNetAttempt {
-	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
+	client := newSpeedtestNetClient(measurementUserAgent, r.config.Connections, r.configureTransport)
 	client.transport.DialContext = discardUnsentOnClose(client.transport.DialContext)
 	responses := &measurementTransport{next: client.http.Transport}
 	client.http.Transport = responses
@@ -665,9 +667,9 @@ type speedtestNetClient struct {
 	transport *http.Transport
 }
 
-func newSpeedtestNetClient(connections int, configureTransport func(*http.Transport)) *speedtestNetClient {
+func newSpeedtestNetClient(userAgent string, connections int, configureTransport func(*http.Transport)) *speedtestNetClient {
 	httpClient := &http.Client{}
-	userConfig := &st.UserConfig{UserAgent: st.DefaultUserAgent, MaxConnections: connections}
+	userConfig := &st.UserConfig{UserAgent: userAgent, MaxConnections: connections}
 	library := &st.Speedtest{Manager: st.NewDataManager()}
 	st.WithDoer(httpClient)(library)
 	st.WithUserConfig(userConfig)(library)

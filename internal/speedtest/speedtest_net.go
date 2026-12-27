@@ -210,7 +210,7 @@ func (r *SpeedtestNetRunner) candidateServers(ctx context.Context, opts *types.T
 	if len(opts.ServerIDs) > 0 {
 		requestedID = opts.ServerIDs[0]
 	}
-	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
+	client := newSpeedtestNetClient(st.DefaultUserAgent, r.config.Connections, r.configureTransport)
 	defer client.transport.CloseIdleConnections()
 	client.http.Transport = cancelRequestsWith(ctx, rejectFailedProbes(client.http.Transport))
 
@@ -529,7 +529,7 @@ func (r *SpeedtestNetRunner) fetchGlobalServers(ctx context.Context) ([]ServerRe
 
 // fetchSpeedtestServers discovers nearby servers and returns the detected origin for local requests.
 func fetchSpeedtestServers(ctx context.Context, location *ServerLocation) ([]ServerResponse, *ServerLocation, error) {
-	client := newSpeedtestNetClient(0, nil)
+	client := newSpeedtestNetClient(st.DefaultUserAgent, 0, nil)
 	defer client.transport.CloseIdleConnections()
 	var userLocation *ServerLocation
 	if location == nil {
