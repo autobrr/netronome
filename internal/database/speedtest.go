@@ -14,7 +14,6 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 
-	"github.com/autobrr/netronome/internal/config"
 	"github.com/autobrr/netronome/internal/types"
 )
 
@@ -210,37 +209,22 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	}
 	data["created_at"] = result.CreatedAt
 
-	var id int64
-
-	switch s.config.Type {
-	case config.Postgres:
-		query := s.sqlBuilder.Insert("speed_tests").
-			SetMap(data).
-			Suffix("RETURNING id")
-
-		sqlStr, args, err := query.ToSql()
-		if err != nil {
-			return nil, fmt.Errorf("failed to build query: %w", err)
-		}
-
-		err = s.db.QueryRowContext(ctx, sqlStr, args...).Scan(&id)
-		if err != nil {
-			return nil, fmt.Errorf("failed to save speed test: %w", err)
-		}
-
-	case config.SQLite:
-		res, err := s.insert(ctx, "speed_tests", data)
-		if err != nil {
-			return nil, fmt.Errorf("failed to save speed test: %w", err)
-		}
-
-		id, err = res.LastInsertId()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get last insert ID: %w", err)
-		}
+	sqlStr, args, err := s.sqlBuilder.Insert("speed_tests").SetMap(data).Suffix("RETURNING id").ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin speed test transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
-	result.ID = id
+	if err := tx.QueryRowContext(ctx, sqlStr, args...).Scan(&result.ID); err != nil {
+		return nil, fmt.Errorf("failed to save speed test: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to commit speed test: %w", err)
+	}
 	return &result, nil
 }
 

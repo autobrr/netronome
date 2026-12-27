@@ -195,6 +195,8 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 
 	// Default to speedtest.net runner
 	log.Info().Msg("Using speedtest.net runner (handles ping natively)")
+	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
+	defer cancel()
 	result, err := s.speedtestNetRunner.RunTest(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("speedtest.net test failed: %w", err)
@@ -206,7 +208,7 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 			ServerName: result.Server,
 			ServerHost: result.ServerHost,
 			Phase:      phaseStorage,
-			Reason:     &measurementError{summary: "the result was not saved", cause: err},
+			Reason:     runError(ctx, &measurementError{summary: "the result was not saved", cause: err}),
 		})
 	}
 	s.broadcastSpeedtestNetCompletion(result, opts)

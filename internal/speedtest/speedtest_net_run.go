@@ -21,10 +21,16 @@ var (
 	errRunDeadline  = failuref("the test reached its overall time limit")
 )
 
+func endError(ctx context.Context) error {
+	if deadline, limited := ctx.Deadline(); ctx.Err() == nil && limited && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
+}
+
 func runError(run context.Context, phaseErr error) error {
-	deadline, limited := run.Deadline()
-	switch err := run.Err(); {
-	case errors.Is(err, context.DeadlineExceeded), err == nil && limited && !time.Now().Before(deadline):
+	switch err := endError(run); {
+	case errors.Is(err, context.DeadlineExceeded):
 		return errRunDeadline
 	case err != nil:
 		return errRunCancelled
@@ -34,7 +40,7 @@ func runError(run context.Context, phaseErr error) error {
 }
 
 func phaseError(phase context.Context, timeout time.Duration, err error) error {
-	if phase.Err() != nil {
+	if endError(phase) != nil {
 		return failuref("timed out after %s", timeout)
 	}
 	return err

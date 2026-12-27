@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -173,10 +174,10 @@ func TestCancelledRunLeavesNoTrace(t *testing.T) {
 					require.True(t, ok)
 					assert.Equal(t, tt.phase, failure.Phase)
 					assert.Less(t, time.Since(cancelledAt), 300*time.Millisecond, "time to stop")
-					time.Sleep(drainOfFixtureLink)
+					synctest.Wait()
 					requests, progress := watch.total.Load(), updates.Load()
+					time.Sleep(drainOfFixtureLink)
 					assert.Zero(t, watch.active.Load(), "requests that outlived the run")
-
 					time.Sleep(libraryWorkerExitDelay)
 					assert.Equal(t, requests, watch.total.Load(), "requests after the cancellation")
 					assert.Equal(t, progress, updates.Load(), "progress after the cancellation")
@@ -312,6 +313,8 @@ func TestPassedDeadlineWinsBeforeItsTimerFires(t *testing.T) {
 	assert.Equal(t, errRunDeadline, runError(lateTimerContext{time.Now()}, serverFailure))
 	assert.Equal(t, errRunDeadline, runError(lateTimerContext{time.Now()}, nil))
 	assert.Equal(t, serverFailure, runError(lateTimerContext{time.Now().Add(time.Hour)}, serverFailure))
+	require.ErrorContains(t, phaseError(lateTimerContext{time.Now()}, time.Second, nil), "timed out after 1s")
+	require.NoError(t, phaseError(lateTimerContext{time.Now().Add(time.Hour)}, time.Second, nil))
 }
 
 func TestDiscoveryFailureIsReportedOnce(t *testing.T) {
@@ -375,6 +378,45 @@ func TestHealthyTestCanTakeLongerThanOneTransferLimit(t *testing.T) {
 			})
 		})
 	}
+}
+
+type slowDatabase struct {
+	database.Service
+
+	beforeSave func()
+}
+
+func (d slowDatabase) SaveSpeedTest(ctx context.Context, result types.SpeedTestResult) (*types.SpeedTestResult, error) {
+	d.beforeSave()
+	return d.Service.SaveSpeedTest(ctx, result)
+}
+
+func TestRunThatEndsDuringStorageIsNotSaved(t *testing.T) {
+	withSlowStorage := func(t *testing.T, limit time.Duration, beforeSave func(context.CancelFunc), check func(*testing.T, *serviceFixture, error)) {
+		t.Helper()
+		servers := []*fixtureServer{healthyServer("73569", "Hostinger", 1, 8)}
+		withServiceFixture(t, fixtureConfig(), servers, func(t *testing.T, fixture *serviceFixture) {
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+			handler := fixture.service.resultHandler.(*DefaultResultHandler)
+			handler.db = slowDatabase{Service: fixture.db, beforeSave: func() { beforeSave(cancel) }}
+			result, err := fixture.service.RunTest(ctx, &types.TestOptions{})
+			assert.Nil(t, result)
+			check(t, fixture, err)
+		})
+	}
+	t.Run("cancelled", func(t *testing.T) {
+		withSlowStorage(t, time.Hour, func(cancel context.CancelFunc) { cancel() }, func(t *testing.T, fixture *serviceFixture, err error) {
+			require.ErrorIs(t, err, errRunCancelled)
+			fixture.requireNoTrace(t)
+		})
+	})
+	t.Run("caller deadline", func(t *testing.T) {
+		withSlowStorage(t, 9*time.Second, func(context.CancelFunc) { time.Sleep(9 * time.Second) }, func(t *testing.T, fixture *serviceFixture, err error) {
+			require.ErrorIs(t, err, errRunDeadline)
+			fixture.requireSingleFailure(t, "Hostinger (73569)", "Phase: **storage**", "overall time limit")
+		})
+	})
 }
 
 func TestOverlappingRunsAreCancelledSeparately(t *testing.T) {

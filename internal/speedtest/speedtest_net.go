@@ -100,7 +100,6 @@ func (r *SpeedtestNetRunner) SetProgressCallback(callback func(types.SpeedUpdate
 // RunTest executes a Speedtest.net test against a requested server or the nearest available server.
 // Requested IDs omitted from the public list are looked up directly before the test is rejected.
 // The result holds only validated measurements: if one enabled phase fails, the whole run fails.
-// The run ends when ctx ends or after speedtestNetRunLimit, whichever comes first.
 func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
 	defer cancel()
