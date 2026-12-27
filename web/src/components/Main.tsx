@@ -316,6 +316,7 @@ export default function Main({ isPublic = false }: MainProps) {
         queryClient.invalidateQueries({ queryKey: ["history-chart"] });
         showToast("Speed test completed", "success", {
           description: describeSpeeds(testOptions, outcome),
+          className: "speed-test-result",
         });
       },
       onFailure: (error) => {
@@ -325,6 +326,7 @@ export default function Main({ isPublic = false }: MainProps) {
         setError(errorMessage);
         showToast("Speed test failed", "error", {
           description: errorMessage,
+          className: "speed-test-result",
         });
       },
     });

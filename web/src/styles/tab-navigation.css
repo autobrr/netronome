@@ -26,4 +26,12 @@
     border-top-color: color-mix(in srgb, var(--color-gray-800, #27272a) 40%, transparent);
     box-shadow: 0 -20px 25px -5px rgba(0, 0, 0, 0.3), 0 -10px 10px -5px rgba(0, 0, 0, 0.15);
   }
+
+  .dark .speed-test-result {
+    --normal-bg: var(--color-gray-800, #27272a);
+  }
+
+  [data-sonner-toaster][data-y-position="bottom"]:has(.speed-test-result) {
+    bottom: calc(6rem + env(safe-area-inset-bottom));
+  }
 }
