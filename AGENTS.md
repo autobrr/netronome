@@ -65,7 +65,7 @@ Add an interface comment on the exported entry point of a module when the signat
 - Go tests live alongside code as `*_test.go`.
 - Frontend tests live alongside code as `*.test.ts` and use `node:test`; do not add a test framework.
 - Prefer table-driven tests for new backend logic.
-- `go run ./scripts/speedtest-rig` starts a local proxy that simulates Speedtest.net for offline runs. It provides the server list, user information and two test servers (IDs `1001` and `1002`). Start `netronome serve` with `HTTP_PROXY` and `HTTPS_PROXY` set to the proxy address (default `http://127.0.0.1:18080`), `NO_PROXY=127.0.0.1` and `SSL_CERT_FILE` set to the certificate the proxy writes (`-ca`, default `ca.pem` in the current directory). Use `-broken 1002` to make uploads to server `1002` fail. Use `-h` to list the flags.
+- `go run ./scripts/speedtest-rig` starts a local proxy that simulates Speedtest.net for offline runs. It provides the server list, user information and two test servers (IDs `1001` and `1002`). Start `netronome serve` with `HTTP_PROXY` and `HTTPS_PROXY` set to the proxy address (default `http://127.0.0.1:18080`), `NO_PROXY=127.0.0.1` and `SSL_CERT_FILE` set to the certificate the proxy writes (`-ca`, default `ca.pem` in the current directory). Set `NETRONOME__DB_PATH` to a new file, so that the simulated servers and results stay out of your normal database. Use `-broken 1002` to make uploads to server `1002` fail. Use `-h` to list the flags.
 - Scenario scripts live in `test/`; add fixtures under `test/data/`.
 - `test/` also contains docker-compose scenarios, SSL cert scripts, and base-URL test harnesses.
 - If you skip tests, note why in the PR description.
