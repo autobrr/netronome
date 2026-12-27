@@ -5,8 +5,8 @@
 - Feature packages: `internal/` (agent, monitor, speedtest, scheduler, notifications, tailscale, etc.).
 - Reusable helpers: `pkg/`.
 - Web UI: `web/src` (Vite + React), build output in `web/dist`.
-- Tests and harnesses: `test/` plus `distrib/docker/docker-compose*.yml` for e2e stacks.
-- Long-form docs: `docs/`. `ai_docs/` is gitignored and holds local notes only. Put each doc that the repo keeps in `docs/`.
+- Docker Compose files match `distrib/docker/docker-compose*.yml`.
+- Agent guides live in `docs/agents/` and architecture decision records in `docs/adr/`. Keep local notes in `ai_docs/`, which Git ignores.
 - User docs site: `documentation/` (Astro Starlight, deployed to netrono.me by Netlify).
 
 ## Documentation Prose (Hard Rule)
@@ -30,11 +30,10 @@ Write every page in `documentation/`, `docs/`, and `README.md` in Simplified Tec
 - `make dev`: starts Vite + Go watcher (`air`) in tmux.
 - `make watch`: runs Go watcher only (prompts to install `air` if missing).
 - `make docker-build` / `make docker-run`: build and run a Docker image.
-- `pnpm -C web dev|build|lint`: frontend dev server, production build, lint.
+- `pnpm -C web dev|build|lint`: frontend dev server, production build, lint. After `pnpm -C web build`, run `touch web/dist/.gitkeep` to restore the tracked file that Vite deletes. `make build` restores it automatically.
 - `pnpm -C web test`: frontend unit tests (`node:test`, no test framework). CI runs this in the web job.
 - `pnpm -C web exec tsc -p tsconfig.app.json --noEmit`: frontend type check, including tests. CI runs this in the web job. Without `-p`, `tsc` checks no files because `web/tsconfig.json` contains only project references.
 - `go test ./...`: backend unit tests.
-- `./test/test-local.sh`: local dockerized scenario tests.
 - If the server stops with `applied migration number on db cannot be greater than the defined migration list` after a branch switch, the local database has migrations that the branch does not have. Back up `config/netronome.db` and its `-wal` and `-shm` files. Then run `sqlite3 config/netronome.db "DELETE FROM schema_migrations WHERE id >= N;"`, where N is the number of migration files on the branch. The columns that those migrations added stay. If you switch back, the `ALTER TABLE ... ADD COLUMN` of those migrations fails with `duplicate column name`.
 
 ## Coding Style & Naming Conventions
@@ -47,7 +46,7 @@ Write every page in `documentation/`, `docs/`, and `README.md` in Simplified Tec
 - Migrations: give each new file in `internal/database/migrations/sqlite/` and `postgres/` a three-digit number higher than every existing number, such as `027_` after `026_`. The migrator counts the applied rows and runs only the files after that count, in filename order. A new file that sorts before an applied file moves that applied file after the count. The upgrade then runs the applied file again and skips the new file. If the applied file cannot run twice, the upgrade fails, for example with `duplicate column name`. Otherwise the upgrade gives no error. A fresh install runs every file, so the tests pass. After a rebase onto `develop`, make sure that each new migration still has a number higher than every migration on `develop`. If your local database ran a migration of the branch before the rebase, restore a backup from before that migration or delete the local database.
 - TypeScript: 2-space indentation, PascalCase components, camelCase utilities.
 - Tailwind tokens should align with the `@theme` block in `web/src/index.css`.
-- Lint: `pnpm -C web lint` (ESLint).
+- `make lint` checks restricted Go imports and lints Go changes since the merge base with `develop`. CI runs only `make lint-imports` for linting. `pnpm -C web lint` fails on `develop` with existing ESLint errors and does not run in CI.
 - Before you write logic that a published spec or format defines (Markdown, HTML, URLs, CSV, semver, cron, time zones), use a well-proven library for it. Name the library in the PR body. If hand-written logic of this kind needs a second fix for an edge case, replace it with the library.
 
 ### Comments
@@ -66,9 +65,8 @@ Add an interface comment on the exported entry point of a module when the signat
 - Go tests live alongside code as `*_test.go`.
 - Frontend tests live alongside code as `*.test.ts` and use `node:test`; do not add a test framework.
 - Prefer table-driven tests for new backend logic.
-- `go run ./scripts/speedtest-rig` starts a local proxy that simulates Speedtest.net for offline runs. It provides the server list, user information and two test servers (IDs `1001` and `1002`). Start `netronome serve` with `HTTP_PROXY` and `HTTPS_PROXY` set to the proxy address (default `http://127.0.0.1:18080`), `NO_PROXY=127.0.0.1` and `SSL_CERT_FILE` set to the certificate the proxy writes (`-ca`, default `ca.pem` in the current directory). Set `NETRONOME__DB_TYPE=sqlite` and `NETRONOME__DB_PATH` to a new file, so that the simulated servers and results stay out of your normal database. Use `-broken 1002` to make uploads to server `1002` fail. Use `-h` to list the flags.
-- Scenario scripts live in `test/`; add fixtures under `test/data/`.
-- `test/` also contains docker-compose scenarios, SSL cert scripts, and base-URL test harnesses.
+- `go run ./scripts/speedtest-rig` starts a local proxy that simulates Speedtest.net for offline runs. It provides the server list, user information and two test servers (IDs `1001` and `1002`). Start `netronome serve` with `HTTP_PROXY` and `HTTPS_PROXY` set to the proxy address (default `http://127.0.0.1:18080`), `NO_PROXY=127.0.0.1` and `SSL_CERT_FILE` set to the certificate the proxy writes (`-ca`, default `ca.pem` in the current directory). Set `NETRONOME__DB_TYPE=sqlite` and `NETRONOME__DB_PATH` to a new file, so that the simulated servers and results stay out of your normal database. The rig writes a new certificate on each start, so restart `netronome serve` after you restart the rig. Use `-broken 1002` to make uploads to server `1002` fail. Use `-h` to list the flags.
+- `database.New` returns one shared instance per process until `Close`. If a test opens a database, do not call `t.Parallel()`. Close the database in `t.Cleanup`.
 - If you skip tests, note why in the PR description.
 
 ## Commit & Pull Request Guidelines
@@ -82,7 +80,7 @@ Add an interface comment on the exported entry point of a module when the signat
 - Keep secrets out of Git; use `.env` and redact `config/config.toml`.
 - Avoid committing real GeoLite databases or generated logs.
 - SQLite `.db` files are gitignored; do not commit them.
-- Document any config changes in `docs/` when behavior changes.
+- If a configuration change affects behavior, update the user documentation in `documentation/src/content/docs/`.
 
 ## Agent skills
 

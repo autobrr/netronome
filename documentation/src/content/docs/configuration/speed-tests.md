@@ -50,7 +50,7 @@ Netronome adjusts the size of each upload request to the upload speed and the nu
 
 ### Servers
 
-The server list shows the Speedtest.net servers, nearest first. Netronome keeps the list for 30 minutes.
+The server list shows the Speedtest.net servers, nearest first. Netronome keeps the list in its database until you refresh it.
 
 If you select a speed test server, Netronome uses only that server.
 
