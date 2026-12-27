@@ -179,7 +179,7 @@ func TestOverlappingRunsKeepTheirProgressSeparate(t *testing.T) {
 				final := readStatus(t, api, "?runId="+followedRun)
 				if tt.manualFails {
 					assert.Equal(t, http.StatusInternalServerError, response.Code)
-					assert.Equal(t, types.SpeedUpdate{RunID: followedRun}, final)
+					assert.Equal(t, types.SpeedUpdate{RunID: followedRun, Revision: final.Revision}, final)
 				} else {
 					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 					var result speedtest.Result
@@ -199,6 +199,7 @@ func TestOverlappingRunsKeepTheirProgressSeparate(t *testing.T) {
 					completed := 0
 					for i, update := range updates {
 						assert.Equal(t, i == len(updates)-1, update.RunEnded)
+						assert.Equal(t, i+1, update.Revision)
 						assert.Equal(t, tt.scheduled != nil && id != followedRun, update.IsScheduled)
 						if update.IsComplete {
 							completed++

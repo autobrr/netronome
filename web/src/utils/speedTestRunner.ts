@@ -72,14 +72,13 @@ export const createSpeedTestRunner = (api: SpeedTestApi) => {
     start: async (options: SpeedTestOptions): Promise<SpeedTestOutcome> => {
       if (run) throw new Error("A speed test is already running");
       const id = createRunId();
-      let lastPoll = 0;
-      let lastAppliedPoll = 0;
+      let shownRevision = 0;
       const poll = async () => {
-        const thisPoll = ++lastPoll;
         try {
           const update = await api.getSpeedTestStatus(id);
-          if (run?.id !== id || update.runId !== id || thisPoll < lastAppliedPoll) return;
-          lastAppliedPoll = thisPoll;
+          const revision = update.revision ?? 0;
+          if (run?.id !== id || update.runId !== id || revision < shownRevision) return;
+          shownRevision = revision;
           publish({ id, progress: toProgress(update, options) });
         } catch (error) {
           console.error("Test status check error:", error);

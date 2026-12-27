@@ -12,8 +12,10 @@ const fullTest: SpeedTestOptions = { serverIds: ["1"], enableDownload: true, ena
 const outcome: SpeedTestOutcome = { downloadSpeed: 100, uploadSpeed: 50 };
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
+let revision = 0;
 const update = (runId: string | undefined, type: string, changes: Partial<SpeedTestUpdate> = {}): SpeedTestUpdate => ({
   runId,
+  revision: ++revision,
   type,
   serverName: "Hostinger",
   speed: 10,
@@ -132,10 +134,19 @@ test("only the test request completes a run", async (t) => {
 test("a late poll cannot restore cleared progress", async (t) => {
   const { runner, start, poll, phase, announced } = startHarness(t);
   const first = start();
-  const beforeReset = poll();
-  poll().resolve(update(first.runId, ""));
+  const upload = update(first.runId, "upload");
+  const reset = update(first.runId, "");
+  const [earlyPoll, latePoll] = [poll(), poll()];
+  earlyPoll.resolve(reset);
   await settled();
-  beforeReset.resolve(update(first.runId, "upload"));
+  latePoll.resolve(upload);
+  await settled();
+  assert.equal(phase(), undefined);
+
+  const [slowPoll, fastPoll] = [poll(), poll()];
+  fastPoll.resolve(reset);
+  await settled();
+  slowPoll.resolve(upload);
   await settled();
   assert.equal(phase(), undefined);
 
@@ -170,6 +181,24 @@ test("a second test cannot start before the first response", async (t) => {
 
   t.mock.timers.tick(60_000);
   assert.equal(polls.length, 0);
+});
+
+test("an old request cannot end the test of a new session", async (t) => {
+  const { start, poll, phase, announced, runner } = startHarness(t);
+  const old = createSpeedTestRunner({
+    runSpeedTest: () => Promise.resolve(outcome),
+    getSpeedTestStatus: () => Promise.reject(new Error("unused")),
+  });
+  const { runId, request, ended } = start();
+  poll().resolve(update(runId, "download"));
+  await settled();
+  await old.start(fullTest);
+  assert.equal(old.getRun(), null);
+  assert.equal(runner.getRun()?.id, runId);
+  assert.equal(phase(), "download");
+  assert.deepEqual(announced, []);
+  request.resolve(outcome);
+  await ended;
 });
 
 test("a failed poll keeps the shown progress", async (t) => {

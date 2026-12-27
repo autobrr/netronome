@@ -29,6 +29,7 @@ func (o *TestOptions) UsesSpeedtestNet() bool {
 
 type SpeedUpdate struct {
 	RunID       string  `json:"runId,omitempty"`
+	Revision    int     `json:"revision,omitzero"`
 	Type        string  `json:"type"`
 	ServerName  string  `json:"serverName"`
 	Speed       float64 `json:"speed"`

@@ -323,7 +323,7 @@ func TestPassedDeadlineWinsBeforeItsTimerFires(t *testing.T) {
 	attempt := &speedtestNetAttempt{server: &st.Server{}, progress: progress}
 	attempt.report(lateTimerContext{time.Now()}, types.SpeedUpdate{Type: "late"})
 	attempt.report(lateTimerContext{time.Now().Add(time.Hour)}, types.SpeedUpdate{Type: "in time"})
-	assert.Equal(t, []types.SpeedUpdate{{Type: "in time", TestType: "speedtest"}}, updates)
+	assert.Equal(t, []types.SpeedUpdate{{Revision: 1, Type: "in time", TestType: "speedtest"}}, updates)
 }
 
 func TestDiscoveryFailureIsReportedOnce(t *testing.T) {

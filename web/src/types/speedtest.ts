@@ -17,6 +17,8 @@ export interface SpeedTestOptions {
 /** The latest progress of one speed test run. An empty type means that no phase is active. */
 export interface SpeedTestUpdate {
   runId?: string;
+  /** Increases with each update of a run. */
+  revision?: number;
   type: string;
   serverName: string;
   speed: number;

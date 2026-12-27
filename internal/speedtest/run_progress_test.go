@@ -27,13 +27,13 @@ func TestEndedRunIgnoresLateCallbacks(t *testing.T) {
 			end(run)
 			run.report(types.SpeedUpdate{Type: "upload", Speed: 5, Progress: 50})
 
-			final := types.SpeedUpdate{RunID: "run", RunEnded: true}
+			final := types.SpeedUpdate{RunID: "run", Revision: 3, RunEnded: true}
 			if name == "complete" {
 				final.Type, final.Speed, final.Progress, final.IsComplete = "upload", 9, 100, true
 			}
 			assert.Equal(t, []types.SpeedUpdate{
-				{RunID: "run"},
-				{RunID: "run", Type: "upload", Speed: 9, Progress: 100},
+				{RunID: "run", Revision: 1},
+				{RunID: "run", Revision: 2, Type: "upload", Speed: 9, Progress: 100},
 				final,
 			}, updates)
 		})
@@ -74,7 +74,7 @@ func TestFailedRunIsClearedBeforeItsAlert(t *testing.T) {
 		_, err := fixture.service.RunTest(t.Context(), &types.TestOptions{RunID: "run"})
 		require.Error(t, err)
 		assert.Equal(t, 1, fixture.eventCount(database.NotificationEventSpeedtestFailed))
-		assert.Equal(t, types.SpeedUpdate{RunID: "run", RunEnded: true}, duringAlert)
+		assert.Equal(t, types.SpeedUpdate{RunID: "run", Revision: duringAlert.Revision, RunEnded: true}, duringAlert)
 	})
 }
 
@@ -171,7 +171,8 @@ exit 1
 		})
 		require.ErrorContains(t, err, "upload test failed")
 		assert.True(t, downloaded)
-		assert.Equal(t, types.SpeedUpdate{RunID: "run", RunEnded: true}, fixture.network.lastUpdate())
+		last := fixture.network.lastUpdate()
+		assert.Equal(t, types.SpeedUpdate{RunID: "run", Revision: last.Revision, RunEnded: true}, last)
 		fixture.requireSingleFailure(t)
 	})
 }

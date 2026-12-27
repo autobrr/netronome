@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-import { useState, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { FaGithub } from "react-icons/fa";
 import { XMarkIcon } from "@heroicons/react/20/solid";
 import { ShareModal } from "./speedtest/ShareModal";
@@ -58,8 +58,6 @@ import { settingsApi } from "@/api/settings";
 import { createSpeedTestRunner, describeSpeeds } from "@/utils/speedTestRunner";
 import { motion, AnimatePresence } from "motion/react";
 
-const speedTestRunner = createSpeedTestRunner({ runSpeedTest, getSpeedTestStatus });
-
 interface MainProps {
   isPublic?: boolean;
 }
@@ -101,6 +99,7 @@ export default function Main({ isPublic = false }: MainProps) {
     testType: "speedtest",
     servers: [],
   });
+  const [speedTestRunner] = useState(() => createSpeedTestRunner({ runSpeedTest, getSpeedTestStatus }));
   const speedTestRun = useSyncExternalStore(speedTestRunner.subscribe, speedTestRunner.getRun);
   const progress = speedTestRun?.progress ?? null;
   const [timeRange, setTimeRange] = useState<TimeRange>(() => {
@@ -264,6 +263,14 @@ export default function Main({ isPublic = false }: MainProps) {
     console.log("[Main] Schedules data updated:", schedules);
   }, [schedules]);
 
+  const isMounted = useRef(false);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
+
   const handleServerSelect = (server: Server) => {
     setServerSelection((selection) => {
       const prev = selection.testType === testType ? selection.servers : [];
@@ -313,6 +320,7 @@ export default function Main({ isPublic = false }: MainProps) {
     };
     try {
       const outcome = await speedTestRunner.start(testOptions);
+      if (!isMounted.current) return;
       queryClient.invalidateQueries({ queryKey: ["history"] });
       queryClient.invalidateQueries({ queryKey: ["history-chart"] });
       showToast("Speed test completed", "success", {
@@ -320,6 +328,7 @@ export default function Main({ isPublic = false }: MainProps) {
       });
     } catch (error) {
       console.error("Error running test:", error);
+      if (!isMounted.current) return;
       const errorMessage =
         error instanceof Error ? error.message : "An unknown error occurred";
       setError(errorMessage);

@@ -34,11 +34,16 @@ func (s *Server) handleSpeedTest(c *gin.Context) {
 	}
 	opts := request.TestOptions
 	opts.RunID = cmp.Or(request.RunID, rand.Text())
-	if !s.speedTestRuns.startManual(opts.RunID) {
+	owner := namedRun
+	if request.RunID == "" {
+		owner = unnamedRun
+	}
+	if !s.speedTestRuns.reserve(opts.RunID, owner) {
 		c.Status(http.StatusConflict)
 		_ = c.Error(fmt.Errorf("speed test run %q is still in progress", opts.RunID))
 		return
 	}
+	defer s.speedTestRuns.release(opts.RunID)
 
 	ctx := c.Request.Context()
 	if !opts.UsesSpeedtestNet() {

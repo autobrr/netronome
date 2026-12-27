@@ -64,6 +64,7 @@ func (p *runProgress) end(final types.SpeedUpdate) {
 
 func (p *runProgress) deliver(update types.SpeedUpdate) {
 	update.RunID = p.id
+	update.Revision = p.last.Revision + 1
 	update.IsScheduled = p.scheduled
 	p.last = update
 	p.send(update)

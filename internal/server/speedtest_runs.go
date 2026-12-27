@@ -13,9 +13,19 @@ import (
 
 const endedRunRetention = time.Minute
 
+type runOwner int
+
+const (
+	scheduledRun runOwner = iota
+	namedRun
+	unnamedRun
+)
+
 type speedTestRun struct {
-	update  types.SpeedUpdate
-	endedAt time.Time
+	owner    runOwner
+	update   types.SpeedUpdate
+	endedAt  time.Time
+	reserved bool
 }
 
 func (r speedTestRun) ended() bool {
@@ -28,25 +38,37 @@ type speedTestRuns struct {
 	defaultID string
 }
 
-func (r *speedTestRuns) startManual(id string) bool {
+func (r *speedTestRuns) reserve(id string, owner runOwner) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if run, known := r.byID[id]; known && !run.ended() {
+	if r.byID[id].reserved {
 		return false
 	}
-	r.add(types.SpeedUpdate{RunID: id})
+	r.add(speedTestRun{owner: owner, update: types.SpeedUpdate{RunID: id}, reserved: true})
 	return true
+}
+
+func (r *speedTestRuns) release(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	run := r.byID[id]
+	run.reserved = false
+	if !run.ended() {
+		run.update = types.SpeedUpdate{RunID: id}
+		run.endedAt = time.Now()
+	}
+	r.byID[id] = run
 }
 
 func (r *speedTestRuns) record(update types.SpeedUpdate) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	run, known := r.byID[update.RunID]
+	if _, known := r.byID[update.RunID]; !known {
+		r.add(speedTestRun{owner: scheduledRun, update: update})
+	}
+	run := r.byID[update.RunID]
 	if run.ended() {
 		return
-	}
-	if !known {
-		r.add(update)
 	}
 	run.update = update
 	if update.RunEnded {
@@ -55,22 +77,22 @@ func (r *speedTestRuns) record(update types.SpeedUpdate) {
 	r.byID[update.RunID] = run
 }
 
-func (r *speedTestRuns) add(update types.SpeedUpdate) {
+func (r *speedTestRuns) add(added speedTestRun) {
 	maps.DeleteFunc(r.byID, func(id string, run speedTestRun) bool {
-		return id != r.defaultID && run.ended() && time.Since(run.endedAt) > endedRunRetention
+		return id != r.defaultID && !run.reserved && run.ended() && time.Since(run.endedAt) > endedRunRetention
 	})
 	if r.byID == nil {
 		r.byID = make(map[string]speedTestRun)
 	}
-	if !update.IsScheduled || !r.manualRunActive() {
-		r.defaultID = update.RunID
+	if !r.runsFor(added.owner + 1) {
+		r.defaultID = added.update.RunID
 	}
-	r.byID[update.RunID] = speedTestRun{update: update}
+	r.byID[added.update.RunID] = added
 }
 
-func (r *speedTestRuns) manualRunActive() bool {
+func (r *speedTestRuns) runsFor(lowest runOwner) bool {
 	for _, run := range r.byID {
-		if !run.ended() && !run.update.IsScheduled {
+		if run.owner >= lowest && !run.ended() {
 			return true
 		}
 	}

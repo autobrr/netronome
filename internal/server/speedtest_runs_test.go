@@ -43,7 +43,7 @@ func failed(update types.SpeedUpdate) types.SpeedUpdate {
 func TestStatusFollowsTheRequestedRun(t *testing.T) {
 	var runs speedTestRuns
 	assert.Equal(t, types.SpeedUpdate{}, runs.status("manual"))
-	require.True(t, runs.startManual("manual"))
+	require.True(t, runs.reserve("manual", namedRun))
 	assert.Equal(t, types.SpeedUpdate{RunID: "manual"}, runs.status("manual"))
 
 	upload := manualUpdate("manual", "upload")
@@ -51,7 +51,7 @@ func TestStatusFollowsTheRequestedRun(t *testing.T) {
 	runs.record(scheduledUpdate("scheduled", "download"))
 	unlabeled := types.SpeedUpdate{Type: "upload", Speed: 7, Progress: 100, IsComplete: true}
 	runs.record(unlabeled)
-	require.True(t, runs.startManual("other"))
+	require.True(t, runs.reserve("other", namedRun))
 	runs.record(completed(manualUpdate("other", "complete")))
 	runs.record(failed(scheduledUpdate("scheduled", "")))
 	assert.Equal(t, upload, runs.status("manual"))
@@ -73,7 +73,7 @@ func TestStatusWithoutARunPrefersTheManualRun(t *testing.T) {
 	runs.record(scheduled)
 	assert.Equal(t, scheduled, runs.status(""))
 
-	require.True(t, runs.startManual("manual"))
+	require.True(t, runs.reserve("manual", namedRun))
 	runs.record(scheduled)
 	runs.record(scheduledUpdate("late schedule", "download"))
 	assert.Equal(t, types.SpeedUpdate{RunID: "manual"}, runs.status(""))
@@ -89,31 +89,52 @@ func TestStatusWithoutARunPrefersTheManualRun(t *testing.T) {
 	assert.Equal(t, next, runs.status(""))
 }
 
-func TestScheduledRunDoesNotHideAnyActiveManualRun(t *testing.T) {
+func TestStatusWithoutARunFollowsTheTestWithoutARunID(t *testing.T) {
 	var runs speedTestRuns
-	require.True(t, runs.startManual("first"))
-	require.True(t, runs.startManual("second"))
-	final := completed(manualUpdate("second", "complete"))
-	runs.record(final)
+	require.True(t, runs.reserve("before", namedRun))
+	require.True(t, runs.reserve("generated", unnamedRun))
+	require.True(t, runs.reserve("after", namedRun))
+	runs.record(completed(manualUpdate("after", "complete")))
+	upload := manualUpdate("generated", "upload")
+	runs.record(upload)
 	runs.record(scheduledUpdate("scheduled", "ping"))
+	assert.Equal(t, upload, runs.status(""))
+	final := completed(manualUpdate("generated", "complete"))
+	runs.record(final)
+	runs.record(scheduledUpdate("next scheduled", "ping"))
 	assert.Equal(t, final, runs.status(""))
+}
+
+func TestRunIDStaysReservedUntilItsRequestEnds(t *testing.T) {
+	var runs speedTestRuns
+	require.True(t, runs.reserve("run", namedRun))
+	runs.record(failed(manualUpdate("run", "upload")))
+	assert.False(t, runs.reserve("run", namedRun))
+	runs.release("run")
+	assert.True(t, runs.reserve("run", namedRun))
+	runs.record(manualUpdate("run", "upload"))
+	runs.release("run")
+	assert.Equal(t, types.SpeedUpdate{RunID: "run"}, runs.status("run"), "a request without a final update")
 }
 
 func TestEndedRunsAreForgotten(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var runs speedTestRuns
-		require.True(t, runs.startManual("active"))
-		require.True(t, runs.startManual("ended"))
+		require.True(t, runs.reserve("active", namedRun))
+		require.True(t, runs.reserve("slow alert", namedRun))
+		runs.record(failed(manualUpdate("slow alert", "upload")))
+		require.True(t, runs.reserve("ended", namedRun))
 		runs.record(completed(manualUpdate("ended", "complete")))
-		require.True(t, runs.startManual("ended"), "a finished run ID can be used again")
-		runs.record(completed(manualUpdate("ended", "complete")))
+		runs.release("ended")
+		assert.True(t, runs.status("ended").IsComplete)
 
 		time.Sleep(endedRunRetention + time.Second)
-		require.True(t, runs.startManual("next"))
-		require.True(t, runs.startManual("last"))
+		require.True(t, runs.reserve("next", namedRun))
+		require.True(t, runs.reserve("last", namedRun))
 		assert.Equal(t, types.SpeedUpdate{}, runs.status("ended"))
+		assert.False(t, runs.reserve("slow alert", namedRun))
 		assert.Equal(t, "active", runs.status("active").RunID)
-		assert.Len(t, runs.byID, 3)
+		assert.Len(t, runs.byID, 4)
 	})
 }
 
