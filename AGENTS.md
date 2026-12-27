@@ -32,6 +32,7 @@ Write every page in `documentation/`, `docs/`, and `README.md` in Simplified Tec
 - `make docker-build` / `make docker-run`: build and run a Docker image.
 - `pnpm -C web dev|build|lint`: frontend dev server, production build, lint.
 - `pnpm -C web test`: frontend unit tests (`node:test`, no test framework). CI runs this in the web job.
+- `pnpm -C web exec tsc -p tsconfig.app.json --noEmit`: frontend type check, including tests. CI runs this in the web job. Without `-p`, `tsc` checks no files because `web/tsconfig.json` contains only project references.
 - `go test ./...`: backend unit tests.
 - `./test/test-local.sh`: local dockerized scenario tests.
 - If the server stops with `applied migration number on db cannot be greater than the defined migration list` after a branch switch, the local database has migrations that the branch does not have. Back up `config/netronome.db` and its `-wal` and `-shm` files. Then run `sqlite3 config/netronome.db "DELETE FROM schema_migrations WHERE id >= N;"`, where N is the number of migration files on the branch. The columns that those migrations added stay. If you switch back, the `ALTER TABLE ... ADD COLUMN` of those migrations fails with `duplicate column name`.

@@ -168,8 +168,8 @@ export const MonitorBandwidthChart: React.FC<MonitorBandwidthChartProps> = ({
               }}
               labelStyle={{ color: "var(--tooltip-label)" }}
               itemStyle={{ color: "var(--tooltip-text)" }}
-              formatter={formatTooltipValue}
-              labelFormatter={(label) => formatters.chartTooltip(label, "1d")}
+              formatter={(value) => formatTooltipValue(Number(value))}
+              labelFormatter={(label) => formatters.chartTooltip(String(label), "1d")}
             />
             <Legend
               verticalAlign="top"

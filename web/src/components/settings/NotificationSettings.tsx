@@ -91,7 +91,7 @@ export const NotificationSettings: React.FC = () => {
       setShowAddChannel(false);
       setActiveChannelId(newChannel.id);
     },
-    onError: (err: unknown) => {
+    onError: (err) => {
       const message = err instanceof Error ? err.message : undefined;
       showToast("Failed to create channel", "error", { description: message });
     },
@@ -109,7 +109,7 @@ export const NotificationSettings: React.FC = () => {
         description: "Your changes have been saved",
       });
     },
-    onError: (err: unknown) => {
+    onError: (err) => {
       const message = err instanceof Error ? err.message : undefined;
       showToast("Failed to update channel", "error", { description: message });
     },
@@ -129,7 +129,7 @@ export const NotificationSettings: React.FC = () => {
       });
       setActiveChannelId(null);
     },
-    onError: (err: unknown) => {
+    onError: (err) => {
       const message = err instanceof Error ? err.message : undefined;
       showToast("Failed to delete channel", "error", { description: message });
     },
@@ -142,7 +142,7 @@ export const NotificationSettings: React.FC = () => {
         description: "Check your notification service",
       });
     },
-    onError: (err: unknown) => {
+    onError: (err) => {
       const message = err instanceof Error ? err.message : undefined;
       showToast("Failed to send test notification", "error", { description: message });
     },
