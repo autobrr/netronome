@@ -9,6 +9,9 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,10 +56,7 @@ func TestCancelledSaveStoresNothing(t *testing.T) {
 		require.Error(t, err)
 		assert.Less(t, time.Since(started), 2*time.Second)
 		release()
-
-		page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
-		require.NoError(t, err)
-		assert.Zero(t, page.Total)
+		requireOnlyLaterSaveStored(t, td, td.Service)
 	})
 }
 
@@ -106,82 +106,137 @@ func TestSaveAfterTheDeadlineStoresNothingBeforeItsTimerFires(t *testing.T) {
 		_, err := td.Service.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 
-		page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
-		require.NoError(t, err)
-		assert.Zero(t, page.Total)
+		require.Eventually(t, func() bool { return td.DB.Stats().InUse == 0 }, 5*time.Second, 10*time.Millisecond, "the transaction ends")
+		requireOnlyLaterSaveStored(t, td, td.Service)
 	})
 }
 
-type stalledBeginDialer struct {
-	net.Dialer
+func requireOnlyLaterSaveStored(t *testing.T, td *TestDatabase, saver Service) {
+	t.Helper()
+	page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
+	require.NoError(t, err)
+	require.Zero(t, page.Total, "rows of the cancelled save")
 
-	stalled, release chan struct{}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	later, err := saver.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "later", ServerID: "2", TestType: "speedtest"})
+	require.NoError(t, err)
+	page, err = td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Data, 1)
+	assert.Equal(t, later.ID, page.Data[0].ID)
+	assert.Equal(t, "later", page.Data[0].ServerName)
 }
 
-func (d *stalledBeginDialer) Dial(network, address string) (net.Conn, error) {
+type endableContext struct {
+	done chan struct{}
+	err  error
+}
+
+func (endableContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c endableContext) Done() <-chan struct{}     { return c.done }
+func (endableContext) Value(any) any               { return nil }
+func (c endableContext) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
+type replyStall struct {
+	net.Dialer
+
+	request          []byte
+	stalled, release chan struct{}
+	once             sync.Once
+}
+
+func (d *replyStall) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(context.Background(), network, address)
 }
 
-func (d *stalledBeginDialer) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
+func (d *replyStall) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return d.DialContext(ctx, network, address)
 }
 
-func (d *stalledBeginDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+func (d *replyStall) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	conn, err := d.Dialer.DialContext(ctx, network, address)
-	return stalledBeginConn{conn, d}, err
+	return &replyStallConn{Conn: conn, stall: d}, err
 }
 
-type stalledBeginConn struct {
+type replyStallConn struct {
 	net.Conn
 
-	dialer *stalledBeginDialer
+	stall    *replyStall
+	withheld atomic.Bool
 }
 
-func (c stalledBeginConn) Write(data []byte) (int, error) {
-	if bytes.Contains(data, []byte("BEGIN")) {
-		close(c.dialer.stalled)
-		<-c.dialer.release
+func (c *replyStallConn) Write(data []byte) (int, error) {
+	if bytes.Contains(data, c.stall.request) {
+		c.withheld.Store(true)
 	}
 	return c.Conn.Write(data)
 }
 
-func TestSaveStopsWhileTheTransactionStarts(t *testing.T) {
-	RunTestWithBothDatabases(t, func(t *testing.T, td *TestDatabase) {
-		if td.Config.Type != config.Postgres {
-			t.Skip("SQLite starts a transaction without a network")
-		}
-		c := td.Config
-		connector, err := pq.NewConnector(fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-			c.Host, c.Port, c.User, c.Password, c.DBName, c.SSLMode))
-		require.NoError(t, err)
-		dialer := &stalledBeginDialer{stalled: make(chan struct{}), release: make(chan struct{})}
-		connector.Dialer(dialer)
-		db := sql.OpenDB(connector)
-		defer db.Close()
-		stalled := &service{db: db, config: c, sqlBuilder: sq.StatementBuilder.PlaceholderFormat(sq.Dollar)}
+func (c *replyStallConn) Read(data []byte) (int, error) {
+	n, err := c.Conn.Read(data)
+	if c.withheld.Load() {
+		c.stall.once.Do(func() { close(c.stall.stalled) })
+		<-c.stall.release
+	}
+	return n, err
+}
 
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		saved := make(chan error, 1)
-		go func() {
-			_, err := stalled.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
-			saved <- err
-		}()
-		<-dialer.stalled
-		cancel()
-		select {
-		case err := <-saved:
-			require.ErrorIs(t, err, context.Canceled)
-		case <-time.After(5 * time.Second):
-			assert.Fail(t, "the save still waits for the transaction")
-		}
+func TestSaveReturnsWhilePostgreSQLWithholdsItsReply(t *testing.T) {
+	if os.Getenv("SKIP_POSTGRES_TESTS") != "" {
+		t.Skip("needs PostgreSQL")
+	}
+	const boundToTheInsert = "withheld save"
+	for _, request := range []string{"BEGIN", boundToTheInsert} {
+		for _, end := range []error{context.Canceled, context.DeadlineExceeded} {
+			t.Run(request+", "+end.Error(), func(t *testing.T) {
+				td := SetupTestDatabase(t, config.Postgres)
+				defer td.Close()
+				c := td.Config
+				connector, err := pq.NewConnector(fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+					c.Host, c.Port, c.User, c.Password, c.DBName, c.SSLMode))
+				require.NoError(t, err)
+				stall := &replyStall{request: []byte(request), stalled: make(chan struct{}), release: make(chan struct{})}
+				connector.Dialer(stall)
+				db := sql.OpenDB(connector)
+				defer db.Close()
+				release := sync.OnceFunc(func() { close(stall.release) })
+				defer release()
+				saver := &service{db: db, config: c, sqlBuilder: sq.StatementBuilder.PlaceholderFormat(sq.Dollar)}
 
-		close(dialer.release)
-		require.Eventually(t, func() bool { return db.Stats().InUse == 0 }, 5*time.Second, 10*time.Millisecond, "the late transaction ends")
-		page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
-		require.NoError(t, err)
-		assert.Zero(t, page.Total)
-	})
+				ctx := endableContext{done: make(chan struct{}), err: end}
+				saved := make(chan error, 1)
+				go func() {
+					_, err := saver.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: boundToTheInsert, ServerID: "1", TestType: "speedtest"})
+					saved <- err
+				}()
+				select {
+				case <-stall.stalled:
+				case <-time.After(10 * time.Second):
+					require.Fail(t, "PostgreSQL never replied to the request")
+				}
+				close(ctx.done)
+				select {
+				case err := <-saved:
+					require.ErrorIs(t, err, end)
+				case <-time.After(5 * time.Second):
+					require.Fail(t, "the save still waits for the withheld reply")
+				}
+				assert.Equal(t, 1, db.Stats().InUse, "the reply is still withheld")
+
+				release()
+				require.Eventually(t, func() bool { return db.Stats().InUse == 0 }, 5*time.Second, 10*time.Millisecond, "the abandoned transaction ends")
+				requireOnlyLaterSaveStored(t, td, saver)
+			})
+		}
+	}
 }

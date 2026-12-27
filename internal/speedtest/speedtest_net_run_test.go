@@ -415,6 +415,13 @@ func TestRunThatEndsDuringStorageIsNotSaved(t *testing.T) {
 			fixture.requireSingleFailure(t, "Hostinger (73569)", "Phase: **storage**", "overall time limit")
 		})
 	})
+	t.Run("save limit", func(t *testing.T) {
+		withSlowStorage(t, time.Hour, func(context.CancelFunc) { time.Sleep(10 * time.Second) }, func(t *testing.T, fixture *serviceFixture, err error) {
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NotErrorIs(t, err, errRunDeadline)
+			fixture.requireSingleFailure(t, "Hostinger (73569)", "Phase: **storage**", "the result was not saved")
+		})
+	})
 }
 
 func TestOverlappingRunsAreCancelledSeparately(t *testing.T) {

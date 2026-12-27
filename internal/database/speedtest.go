@@ -213,40 +213,48 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	if err != nil {
 		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
-	tx, err := s.beginUntilDone(ctx)
+	tx, id, err := s.insertUntilDone(ctx, sqlStr, args)
 	if err != nil {
-		return nil, fmt.Errorf("failed to begin speed test transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := tx.QueryRowContext(ctx, sqlStr, args...).Scan(&result.ID); err != nil {
 		return nil, fmt.Errorf("failed to save speed test: %w", err)
 	}
 	if deadline, limited := ctx.Deadline(); limited && !time.Now().Before(deadline) {
+		go func() { _ = tx.Rollback() }()
 		return nil, fmt.Errorf("failed to commit speed test: %w", context.DeadlineExceeded)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit speed test: %w", err)
 	}
+	result.ID = id
 	return &result, nil
 }
 
-// lib/pq ignores ctx until BEGIN is answered. database/sql rolls back a transaction that starts too late.
-func (s *service) beginUntilDone(ctx context.Context) (*sql.Tx, error) {
-	type begun struct {
+// lib/pq waits for a reply even after ctx ends. database/sql rolls back a transaction that is left behind.
+func (s *service) insertUntilDone(ctx context.Context, query string, args []any) (*sql.Tx, int64, error) {
+	type inserted struct {
 		tx  *sql.Tx
+		id  int64
 		err error
 	}
-	started := make(chan begun, 1)
+	reply := make(chan inserted, 1)
 	go func() {
 		tx, err := s.db.BeginTx(ctx, nil)
-		started <- begun{tx, err}
+		if err != nil {
+			reply <- inserted{err: err}
+			return
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&id); err != nil {
+			_ = tx.Rollback()
+			reply <- inserted{err: err}
+			return
+		}
+		reply <- inserted{tx: tx, id: id}
 	}()
 	select {
-	case begun := <-started:
-		return begun.tx, begun.err
+	case row := <-reply:
+		return row.tx, row.id, row.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, 0, ctx.Err()
 	}
 }
 
