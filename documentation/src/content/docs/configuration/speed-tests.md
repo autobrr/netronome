@@ -15,15 +15,17 @@ You select the provider and the server in the web interface. The keys on this pa
 
 ## Speedtest.net
 
-- `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test.
+Netronome sets a fixed limit of 5 minutes for the full Speedtest.net test. This limit applies to tests that you start in the web interface or through the application programming interface (API).
 
-  If the download test or the upload test reaches the limit, the full Speedtest.net test fails. Each test measures the data transfer for up to 15 seconds.
+Netronome allows up to 30 seconds to find a server and up to 30 seconds for the ping test.
+
+- `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test. With the default limit, the full test can take longer than 30 seconds.
+
+  Each test measures the data transfer for up to 15 seconds.
 
   Before Netronome measures the upload speed, it sends test requests to select the upload size. The upload time limit includes the time for these requests. On a connection with low speed or high latency, they can take about 8 seconds.
 
   If you set the limit below 25 seconds, the test can fail even when the connection works correctly.
-
-  If you start an iperf3 test in the web interface, Netronome applies this limit to the full iperf3 test.
 
 - `speedtest.connections` (default `0`): The maximum number of parallel connections for the download test and the upload test.
 
@@ -56,7 +58,7 @@ Netronome uses the selected Speedtest.net server ID for the full test. The serve
 
 ### Failed tests
 
-For Speedtest.net, the ping test and each download or upload test that you enable must succeed.
+For Speedtest.net, the ping test and each download or upload test that you enable must succeed. If the full test or any part of it reaches its time limit, the test fails.
 
 Netronome excludes HTTP error responses from the data transfer and latency measurements.
 
@@ -64,7 +66,17 @@ If any part of the test fails, Netronome saves no result for that test. The hist
 
 On a slow connection, Netronome can still save a result, for example 0.1 Mbit/s.
 
-To get an alert, [add a rule](/configuration/notifications/) for the Speed Test Failed event.
+Netronome sends one Speed Test Failed event for each failed test. To get an alert, [add a rule](/configuration/notifications/) for this event.
+
+If the client closes the request before the test ends, Netronome cancels the Speedtest.net test. Netronome saves no result and sends no notification.
+
+The request can end for these reasons:
+
+- You close or reload the browser page.
+- The API client stops waiting for a response.
+- The reverse proxy reaches its read timeout.
+
+By default, nginx waits up to 60 seconds between reads from Netronome. The [nginx example](/configuration/reverse-proxy/#serve-netronome-under-a-subpath) sets a longer `proxy_read_timeout`.
 
 ## iperf3
 
@@ -92,7 +104,7 @@ timeout = 10
 ```
 
 :::note
-A test that you start in the web interface also has the `speedtest.timeout` limit, which is 30 seconds by default. If you increase `test_duration`, increase `speedtest.timeout` too.
+If you start an iperf3 test in the web interface, Netronome applies `speedtest.timeout` to the full test. If you increase `test_duration`, increase `speedtest.timeout` too.
 :::
 
 ## LibreSpeed
@@ -122,4 +134,8 @@ The custom file is a JSON array in the `librespeed-cli` server format:
 
 ## Scheduled tests
 
-A scheduled test does not use `speedtest.timeout` or `speedtest.librespeed.timeout` for the full test. It has a fixed time limit of 5 minutes. The other time limits on this page still apply. To set up schedules, see [Scheduling](/configuration/scheduling/).
+For all three providers, Netronome sets a fixed limit of 5 minutes for the full scheduled test. Neither `speedtest.timeout` nor `speedtest.librespeed.timeout` sets this limit.
+
+Netronome still applies the time limits for each part of the test. These include the [Speedtest.net download and upload limits](#speedtestnet).
+
+To set up schedules, see [Scheduling](/configuration/scheduling/).

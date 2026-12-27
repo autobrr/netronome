@@ -98,7 +98,7 @@ For the test types, see [Speed tests](/configuration/speed-tests/).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `timeout` | integer | `30` | The time limit in seconds for a speed test. See [Speed tests](/configuration/speed-tests/#speedtestnet). |
+| `timeout` | integer | `30` | Netronome applies this limit in seconds to the [Speedtest.net](/configuration/speed-tests/#speedtestnet) download and upload tests separately. For [iperf3](/configuration/speed-tests/#iperf3) tests that you start in the web interface, the limit applies to the full test. |
 | `connections` | integer | `0` | The maximum number of Speedtest.net connections. `0` keeps the library default. See [Speed tests](/configuration/speed-tests/#speedtestnet). |
 
 ### [speedtest.iperf]
