@@ -41,15 +41,19 @@ const startHarness = (t: TestContext) => {
     },
   });
   const announced: string[] = [];
+  const handlers = {
+    onSuccess: () => announced.push("completed"),
+    onFailure: (error: unknown) => announced.push((error as Error).message),
+  };
+  const unsubscribe = runner.subscribe(() => {});
   return {
     runner,
+    handlers,
+    unsubscribe,
     polls,
     announced,
     start: (options = fullTest) => {
-      const ended = runner.start(options).then(
-        () => announced.push("completed"),
-        (error: Error) => announced.push(error.message),
-      );
+      const ended = runner.start(options, handlers);
       return { ...requests.at(-1)!, ended };
     },
     poll: () => {
@@ -171,9 +175,9 @@ test("a late poll cannot restore cleared progress", async (t) => {
 });
 
 test("a second test cannot start before the first response", async (t) => {
-  const { runner, start, polls, announced } = startHarness(t);
+  const { runner, start, polls, announced, handlers } = startHarness(t);
   const { runId, request, ended } = start({ serverIds: ["1"], enableDownload: true });
-  await assert.rejects(runner.start(fullTest), /already running/);
+  await assert.rejects(runner.start(fullTest, handlers), /already running/);
   assert.equal(runner.getRun()?.id, runId);
   request.resolve(outcome);
   await ended;
@@ -183,22 +187,36 @@ test("a second test cannot start before the first response", async (t) => {
   assert.equal(polls.length, 0);
 });
 
-test("an old request cannot end the test of a new session", async (t) => {
-  const { start, poll, phase, announced, runner } = startHarness(t);
-  const old = createSpeedTestRunner({
-    runSpeedTest: () => Promise.resolve(outcome),
-    getSpeedTestStatus: () => Promise.reject(new Error("unused")),
+for (const [response, settle] of [
+  ["success", (request: PromiseWithResolvers<SpeedTestOutcome>) => request.resolve(outcome)],
+  ["failure", (request: PromiseWithResolvers<SpeedTestOutcome>) => request.reject(new Error("cancelled"))],
+] as const) {
+  test(`a closed page does not poll or announce a late ${response}`, async (t) => {
+    const { runner, start, polls, announced, unsubscribe } = startHarness(t);
+    const { request, ended } = start();
+    t.mock.timers.tick(2000);
+    assert.equal(polls.length, 1);
+    unsubscribe();
+    t.mock.timers.tick(10_000);
+    assert.equal(polls.length, 1);
+    settle(request);
+    await ended;
+    assert.deepEqual(announced, []);
+    assert.equal(runner.getRun(), null);
   });
+}
+
+test("a page that subscribes again keeps following its run", async (t) => {
+  const { runner, start, poll, phase, announced, unsubscribe } = startHarness(t);
   const { runId, request, ended } = start();
+  unsubscribe();
+  runner.subscribe(() => {});
   poll().resolve(update(runId, "download"));
   await settled();
-  await old.start(fullTest);
-  assert.equal(old.getRun(), null);
-  assert.equal(runner.getRun()?.id, runId);
   assert.equal(phase(), "download");
-  assert.deepEqual(announced, []);
   request.resolve(outcome);
   await ended;
+  assert.deepEqual(announced, ["completed"]);
 });
 
 test("a failed poll keeps the shown progress", async (t) => {

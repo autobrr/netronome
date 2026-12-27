@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useState, useEffect, useMemo, useSyncExternalStore } from "react";
 import { FaGithub } from "react-icons/fa";
 import { XMarkIcon } from "@heroicons/react/20/solid";
 import { ShareModal } from "./speedtest/ShareModal";
@@ -263,14 +263,6 @@ export default function Main({ isPublic = false }: MainProps) {
     console.log("[Main] Schedules data updated:", schedules);
   }, [schedules]);
 
-  const isMounted = useRef(false);
-  useEffect(() => {
-    isMounted.current = true;
-    return () => {
-      isMounted.current = false;
-    };
-  }, []);
-
   const handleServerSelect = (server: Server) => {
     setServerSelection((selection) => {
       const prev = selection.testType === testType ? selection.servers : [];
@@ -318,24 +310,24 @@ export default function Main({ isPublic = false }: MainProps) {
       serverName: testType === "iperf" ? selectedServers[0].name : undefined,
       isPublicServer: testType === "librespeed" ? (selectedServers[0]?.isPublic ?? false) : false,
     };
-    try {
-      const outcome = await speedTestRunner.start(testOptions);
-      if (!isMounted.current) return;
-      queryClient.invalidateQueries({ queryKey: ["history"] });
-      queryClient.invalidateQueries({ queryKey: ["history-chart"] });
-      showToast("Speed test completed", "success", {
-        description: describeSpeeds(testOptions, outcome),
-      });
-    } catch (error) {
-      console.error("Error running test:", error);
-      if (!isMounted.current) return;
-      const errorMessage =
-        error instanceof Error ? error.message : "An unknown error occurred";
-      setError(errorMessage);
-      showToast("Speed test failed", "error", {
-        description: errorMessage,
-      });
-    }
+    await speedTestRunner.start(testOptions, {
+      onSuccess: (outcome) => {
+        queryClient.invalidateQueries({ queryKey: ["history"] });
+        queryClient.invalidateQueries({ queryKey: ["history-chart"] });
+        showToast("Speed test completed", "success", {
+          description: describeSpeeds(testOptions, outcome),
+        });
+      },
+      onFailure: (error) => {
+        console.error("Error running test:", error);
+        const errorMessage =
+          error instanceof Error ? error.message : "An unknown error occurred";
+        setError(errorMessage);
+        showToast("Speed test failed", "error", {
+          description: errorMessage,
+        });
+      },
+    });
   };
 
   return (

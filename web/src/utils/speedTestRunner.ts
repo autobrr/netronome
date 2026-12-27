@@ -13,6 +13,11 @@ interface SpeedTestApi {
   getSpeedTestStatus(runId: string): Promise<SpeedTestUpdate>;
 }
 
+interface OutcomeHandlers {
+  onSuccess(outcome: SpeedTestOutcome): void;
+  onFailure(error: unknown): void;
+}
+
 interface SpeedTestRun {
   readonly id: string;
   readonly progress: TestProgress | null;
@@ -50,8 +55,8 @@ const createRunId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /**
- * Runs one speed test at a time and follows its progress. Only the response to the test request ends a run:
- * `start` resolves after a successful test and rejects after a failed one.
+ * Runs one speed test at a time and follows its progress. Only the response to the test request ends a run and
+ * calls an outcome handler. Without a subscriber, for example after a sign-out, it does not poll or call a handler.
  */
 export const createSpeedTestRunner = (api: SpeedTestApi) => {
   let run: SpeedTestRun | null = null;
@@ -69,11 +74,12 @@ export const createSpeedTestRunner = (api: SpeedTestApi) => {
       };
     },
     getRun: () => run,
-    start: async (options: SpeedTestOptions): Promise<SpeedTestOutcome> => {
+    start: async (options: SpeedTestOptions, { onSuccess, onFailure }: OutcomeHandlers) => {
       if (run) throw new Error("A speed test is already running");
       const id = createRunId();
       let shownRevision = 0;
       const poll = async () => {
+        if (listeners.size === 0) return;
         try {
           const update = await api.getSpeedTestStatus(id);
           const revision = update.revision ?? 0;
@@ -87,12 +93,15 @@ export const createSpeedTestRunner = (api: SpeedTestApi) => {
 
       publish({ id, progress: initialProgress(options) });
       const pollTimer = setInterval(poll, pollIntervalMs);
-      try {
-        return await api.runSpeedTest(options, id);
-      } finally {
+      const end = (announce: () => void) => {
         clearInterval(pollTimer);
         publish(null);
-      }
+        if (listeners.size > 0) announce();
+      };
+      await api.runSpeedTest(options, id).then(
+        (outcome) => end(() => onSuccess(outcome)),
+        (error: unknown) => end(() => onFailure(error)),
+      );
     },
   };
 };

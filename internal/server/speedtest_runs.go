@@ -32,6 +32,10 @@ func (r speedTestRun) ended() bool {
 	return !r.endedAt.IsZero()
 }
 
+func (r speedTestRun) active() bool {
+	return r.reserved || !r.ended()
+}
+
 type speedTestRuns struct {
 	mu        sync.Mutex
 	byID      map[string]speedTestRun
@@ -41,7 +45,7 @@ type speedTestRuns struct {
 func (r *speedTestRuns) reserve(id string, owner runOwner) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.byID[id].reserved {
+	if run, known := r.byID[id]; known && run.active() {
 		return false
 	}
 	r.add(speedTestRun{owner: owner, update: types.SpeedUpdate{RunID: id}, reserved: true})
@@ -79,7 +83,7 @@ func (r *speedTestRuns) record(update types.SpeedUpdate) {
 
 func (r *speedTestRuns) add(added speedTestRun) {
 	maps.DeleteFunc(r.byID, func(id string, run speedTestRun) bool {
-		return id != r.defaultID && !run.reserved && run.ended() && time.Since(run.endedAt) > endedRunRetention
+		return id != r.defaultID && !run.active() && time.Since(run.endedAt) > endedRunRetention
 	})
 	if r.byID == nil {
 		r.byID = make(map[string]speedTestRun)
@@ -92,7 +96,7 @@ func (r *speedTestRuns) add(added speedTestRun) {
 
 func (r *speedTestRuns) runsFor(lowest runOwner) bool {
 	for _, run := range r.byID {
-		if run.owner >= lowest && !run.ended() {
+		if run.owner >= lowest && run.active() {
 			return true
 		}
 	}

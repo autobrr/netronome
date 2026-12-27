@@ -84,6 +84,7 @@ func TestStatusWithoutARunPrefersTheManualRun(t *testing.T) {
 	runs.record(scheduledUpdate("late schedule", "upload"))
 	assert.Equal(t, final, runs.status(""))
 
+	runs.release("manual")
 	next := scheduledUpdate("next schedule", "ping")
 	runs.record(next)
 	assert.Equal(t, next, runs.status(""))
@@ -115,6 +116,29 @@ func TestRunIDStaysReservedUntilItsRequestEnds(t *testing.T) {
 	runs.record(manualUpdate("run", "upload"))
 	runs.release("run")
 	assert.Equal(t, types.SpeedUpdate{RunID: "run"}, runs.status("run"), "a request without a final update")
+}
+
+func TestActiveScheduledRunKeepsItsID(t *testing.T) {
+	var runs speedTestRuns
+	scheduled := scheduledUpdate("scheduled", "upload")
+	runs.record(scheduled)
+	assert.False(t, runs.reserve("scheduled", namedRun))
+	assert.Equal(t, scheduled, runs.status("scheduled"))
+	runs.record(completed(scheduled))
+	assert.True(t, runs.reserve("scheduled", namedRun))
+}
+
+func TestScheduledRunDoesNotReplaceAFailedTestDuringItsAlert(t *testing.T) {
+	var runs speedTestRuns
+	require.True(t, runs.reserve("generated", unnamedRun))
+	cleared := failed(manualUpdate("generated", "upload"))
+	runs.record(cleared)
+	runs.record(completed(scheduledUpdate("scheduled", "complete")))
+	assert.Equal(t, cleared, runs.status(""))
+	runs.release("generated")
+	next := scheduledUpdate("next scheduled", "ping")
+	runs.record(next)
+	assert.Equal(t, next, runs.status(""))
 }
 
 func TestEndedRunsAreForgotten(t *testing.T) {

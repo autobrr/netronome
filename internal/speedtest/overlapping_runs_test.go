@@ -205,11 +205,11 @@ func TestOverlappingRunsKeepTheirProgressSeparate(t *testing.T) {
 							completed++
 						}
 					}
-					fails := tt.manualFails
-					if id != followedRun {
-						fails = tt.otherFails
+					wanted := 1
+					if id == followedRun && tt.manualFails || id != followedRun && tt.otherFails {
+						wanted = 0
 					}
-					assert.Equal(t, !fails, completed == 1, "completed updates of run %s", id)
+					assert.Equal(t, wanted, completed, "completed updates of run %s", id)
 				}
 			})
 		})
