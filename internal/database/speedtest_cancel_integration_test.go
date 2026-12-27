@@ -111,6 +111,22 @@ func TestSaveAfterTheDeadlineStoresNothingBeforeItsTimerFires(t *testing.T) {
 	})
 }
 
+type cancelledAtTheLastCheck struct{ endableContext }
+
+func (c cancelledAtTheLastCheck) Deadline() (time.Time, bool) {
+	close(c.done)
+	return c.endableContext.Deadline()
+}
+
+func TestSaveCancelledRightBeforeTheCommitStoresNothing(t *testing.T) {
+	RunTestWithBothDatabases(t, func(t *testing.T, td *TestDatabase) {
+		ctx := cancelledAtTheLastCheck{endableContext{done: make(chan struct{}), err: context.Canceled}}
+		_, err := td.Service.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
+		require.ErrorIs(t, err, context.Canceled)
+		requireOnlyLaterSaveStored(t, td, td.Service)
+	})
+}
+
 func requireOnlyLaterSaveStored(t *testing.T, td *TestDatabase, saver Service) {
 	t.Helper()
 	page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)

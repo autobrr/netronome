@@ -215,14 +215,13 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	}
 	uncommitted, abandon := context.WithCancel(context.WithoutCancel(ctx))
 	defer abandon()
-	detachFromCaller := context.AfterFunc(ctx, abandon)
 	tx, id, err := s.insertUntilDone(ctx, uncommitted, sqlStr, args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save speed test: %w", err)
 	}
 	deadline, limited := ctx.Deadline()
 	expired := limited && !time.Now().Before(deadline)
-	if expired || !detachFromCaller() {
+	if expired || ctx.Err() != nil {
 		return nil, fmt.Errorf("failed to commit speed test: %w", cmp.Or(ctx.Err(), context.DeadlineExceeded))
 	}
 	if err := tx.Commit(); err != nil {
