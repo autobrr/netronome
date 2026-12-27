@@ -24,18 +24,28 @@ const update = (runId: string | undefined, type: string, changes: Partial<SpeedT
   ...changes,
 });
 
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
 const startHarness = (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
-  const requests: { runId: string; request: PromiseWithResolvers<SpeedTestOutcome> }[] = [];
-  const polls: { runId: string; response: PromiseWithResolvers<SpeedTestUpdate> }[] = [];
+  const requests: { runId: string; request: ReturnType<typeof deferred<SpeedTestOutcome>> }[] = [];
+  const polls: { runId: string; response: ReturnType<typeof deferred<SpeedTestUpdate>> }[] = [];
   const runner = createSpeedTestRunner({
     runSpeedTest: (_options, runId) => {
-      const request = Promise.withResolvers<SpeedTestOutcome>();
+      const request = deferred<SpeedTestOutcome>();
       requests.push({ runId, request });
       return request.promise;
     },
     getSpeedTestStatus: (runId) => {
-      const response = Promise.withResolvers<SpeedTestUpdate>();
+      const response = deferred<SpeedTestUpdate>();
       polls.push({ runId, response });
       return response.promise;
     },
@@ -54,11 +64,11 @@ const startHarness = (t: TestContext) => {
     announced,
     start: (options = fullTest) => {
       const ended = runner.start(options, handlers);
-      return { ...requests.at(-1)!, ended };
+      return { ...requests[requests.length - 1], ended };
     },
     poll: () => {
       t.mock.timers.tick(2000);
-      return polls.at(-1)!.response;
+      return polls[polls.length - 1].response;
     },
     phase: () => runner.getRun()?.progress?.type,
   };
@@ -188,8 +198,8 @@ test("a second test cannot start before the first response", async (t) => {
 });
 
 for (const [response, settle] of [
-  ["success", (request: PromiseWithResolvers<SpeedTestOutcome>) => request.resolve(outcome)],
-  ["failure", (request: PromiseWithResolvers<SpeedTestOutcome>) => request.reject(new Error("cancelled"))],
+  ["success", (request: ReturnType<typeof deferred<SpeedTestOutcome>>) => request.resolve(outcome)],
+  ["failure", (request: ReturnType<typeof deferred<SpeedTestOutcome>>) => request.reject(new Error("cancelled"))],
 ] as const) {
   test(`a closed page does not poll or announce a late ${response}`, async (t) => {
     const { runner, start, polls, announced, unsubscribe } = startHarness(t);
