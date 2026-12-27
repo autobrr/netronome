@@ -1,0 +1,162 @@
+// Copyright (c) 2024-2026, s0up and the autobrr contributors.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/autobrr/netronome/internal/config"
+	"github.com/autobrr/netronome/internal/speedtest"
+	"github.com/autobrr/netronome/internal/types"
+)
+
+func manualUpdate(id, phase string) types.SpeedUpdate {
+	return types.SpeedUpdate{RunID: id, Type: phase, Speed: 1, Progress: 50}
+}
+
+func scheduledUpdate(id, phase string) types.SpeedUpdate {
+	return types.SpeedUpdate{RunID: id, Type: phase, Speed: 2, Progress: 50, IsScheduled: true}
+}
+
+func completed(update types.SpeedUpdate) types.SpeedUpdate {
+	update.Progress, update.IsComplete, update.RunEnded = 100, true, true
+	return update
+}
+
+func failed(update types.SpeedUpdate) types.SpeedUpdate {
+	return types.SpeedUpdate{RunID: update.RunID, IsScheduled: update.IsScheduled, RunEnded: true}
+}
+
+func TestStatusFollowsTheRequestedRun(t *testing.T) {
+	var runs speedTestRuns
+	assert.Equal(t, types.SpeedUpdate{}, runs.status("manual"))
+	require.True(t, runs.startManual("manual"))
+	assert.Equal(t, types.SpeedUpdate{RunID: "manual"}, runs.status("manual"))
+
+	upload := manualUpdate("manual", "upload")
+	runs.record(upload)
+	runs.record(scheduledUpdate("scheduled", "download"))
+	unlabeled := types.SpeedUpdate{Type: "upload", Speed: 7, Progress: 100, IsComplete: true}
+	runs.record(unlabeled)
+	require.True(t, runs.startManual("other"))
+	runs.record(completed(manualUpdate("other", "complete")))
+	runs.record(failed(scheduledUpdate("scheduled", "")))
+	assert.Equal(t, upload, runs.status("manual"))
+
+	reset := types.SpeedUpdate{RunID: "manual"}
+	runs.record(reset)
+	assert.Equal(t, reset, runs.status("manual"))
+
+	runs.record(upload)
+	runs.record(failed(upload))
+	runs.record(upload)
+	assert.Equal(t, failed(upload), runs.status("manual"), "a late update restored the progress")
+	assert.Equal(t, types.SpeedUpdate{}, runs.status("unknown"))
+}
+
+func TestStatusWithoutARunPrefersTheManualRun(t *testing.T) {
+	var runs speedTestRuns
+	scheduled := scheduledUpdate("early schedule", "upload")
+	runs.record(scheduled)
+	assert.Equal(t, scheduled, runs.status(""))
+
+	require.True(t, runs.startManual("manual"))
+	runs.record(scheduled)
+	runs.record(scheduledUpdate("late schedule", "download"))
+	assert.Equal(t, types.SpeedUpdate{RunID: "manual"}, runs.status(""))
+
+	final := completed(manualUpdate("manual", "complete"))
+	runs.record(final)
+	runs.record(completed(scheduled))
+	runs.record(scheduledUpdate("late schedule", "upload"))
+	assert.Equal(t, final, runs.status(""))
+
+	next := scheduledUpdate("next schedule", "ping")
+	runs.record(next)
+	assert.Equal(t, next, runs.status(""))
+}
+
+func TestScheduledRunDoesNotHideAnyActiveManualRun(t *testing.T) {
+	var runs speedTestRuns
+	require.True(t, runs.startManual("first"))
+	require.True(t, runs.startManual("second"))
+	final := completed(manualUpdate("second", "complete"))
+	runs.record(final)
+	runs.record(scheduledUpdate("scheduled", "ping"))
+	assert.Equal(t, final, runs.status(""))
+}
+
+func TestEndedRunsAreForgotten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var runs speedTestRuns
+		require.True(t, runs.startManual("active"))
+		require.True(t, runs.startManual("ended"))
+		runs.record(completed(manualUpdate("ended", "complete")))
+		require.True(t, runs.startManual("ended"), "a finished run ID can be used again")
+		runs.record(completed(manualUpdate("ended", "complete")))
+
+		time.Sleep(endedRunRetention + time.Second)
+		require.True(t, runs.startManual("next"))
+		require.True(t, runs.startManual("last"))
+		assert.Equal(t, types.SpeedUpdate{}, runs.status("ended"))
+		assert.Equal(t, "active", runs.status("active").RunID)
+		assert.Len(t, runs.byID, 3)
+	})
+}
+
+type blockedSpeedtest struct {
+	speedtest.Service
+
+	started chan *types.TestOptions
+	release chan error
+}
+
+func (s *blockedSpeedtest) RunTest(_ context.Context, opts *types.TestOptions) (*speedtest.Result, error) {
+	s.started <- opts
+	return nil, <-s.release
+}
+
+func TestActiveRunIDIsRejected(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	service := &blockedSpeedtest{started: make(chan *types.TestOptions), release: make(chan error)}
+	server := &Server{speedtest: service, config: &config.Config{}}
+	router := gin.New()
+	router.Use(ErrorHandlerMiddleware())
+	router.POST("/speedtest", server.handleSpeedTest)
+	router.GET("/speedtest/status", server.handleSpeedTestStatus)
+	request := func(method, target string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(`{"runId":"run","enableUpload":true}`)))
+		return recorder
+	}
+
+	ended := make(chan int)
+	go func() { ended <- request(http.MethodPost, "/speedtest").Code }()
+	opts := <-service.started
+	assert.Equal(t, "run", opts.RunID)
+	assert.True(t, opts.EnableUpload)
+	stored, err := json.Marshal(opts)
+	require.NoError(t, err)
+	assert.NotContains(t, string(stored), "run")
+
+	assert.Equal(t, http.StatusConflict, request(http.MethodPost, "/speedtest").Code)
+	assert.JSONEq(t, `{"runId":"run","type":"","serverName":"","speed":0,"progress":0,"isComplete":false,"isScheduled":false}`,
+		request(http.MethodGet, "/speedtest/status?runId=run").Body.String())
+	assert.Contains(t, request(http.MethodGet, "/speedtest/status?runId=other").Body.String(), `{"type":""`)
+
+	service.release <- errors.New("upload failed")
+	assert.Equal(t, http.StatusInternalServerError, <-ended)
+}

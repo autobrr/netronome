@@ -931,7 +931,7 @@ func TestRunTestGivesOverlappingTestsSeparateClients(t *testing.T) {
 	defer close(release)
 	for range 2 {
 		wg.Go(func() {
-			_, err := runner.RunTest(t.Context(), &types.TestOptions{})
+			_, err := runner.RunTest(t.Context(), &types.TestOptions{}, silentProgress())
 			assert.Error(t, err)
 		})
 	}

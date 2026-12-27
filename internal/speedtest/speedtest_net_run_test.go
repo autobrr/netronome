@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	st "github.com/showwin/speedtest-go/speedtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -34,7 +35,7 @@ var runEntryPoints = []runEntryPoint{
 		return f.service.RunTest(ctx, opts)
 	}},
 	{"runner", func(f *serviceFixture, ctx context.Context, opts *types.TestOptions) (*Result, error) {
-		return f.service.speedtestNetRunner.RunTest(ctx, opts)
+		return f.service.speedtestNetRunner.RunTest(ctx, opts, startRunProgress(opts, f.service.sendUpdate))
 	}},
 }
 
@@ -160,6 +161,9 @@ func TestCancelledRunLeavesNoTrace(t *testing.T) {
 					})
 					var updates atomic.Int32
 					fixture.network.observe = func(update types.SpeedUpdate) {
+						if update.Type == "" {
+							return
+						}
 						if nth := updates.Add(1); tt.cancelAt != nil && tt.cancelAt(nth, update) {
 							stop()
 						}
@@ -315,10 +319,11 @@ func TestPassedDeadlineWinsBeforeItsTimerFires(t *testing.T) {
 	require.NoError(t, phaseError(lateTimerContext{time.Now().Add(time.Hour)}, time.Second, nil))
 
 	var updates []types.SpeedUpdate
-	attempt := &speedtestNetAttempt{progress: func(update types.SpeedUpdate) { updates = append(updates, update) }}
+	progress := &runProgress{send: func(update types.SpeedUpdate) { updates = append(updates, update) }}
+	attempt := &speedtestNetAttempt{server: &st.Server{}, progress: progress}
 	attempt.report(lateTimerContext{time.Now()}, types.SpeedUpdate{Type: "late"})
 	attempt.report(lateTimerContext{time.Now().Add(time.Hour)}, types.SpeedUpdate{Type: "in time"})
-	assert.Equal(t, []types.SpeedUpdate{{Type: "in time"}}, updates)
+	assert.Equal(t, []types.SpeedUpdate{{Type: "in time", TestType: "speedtest"}}, updates)
 }
 
 func TestDiscoveryFailureIsReportedOnce(t *testing.T) {

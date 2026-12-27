@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useSyncExternalStore } from "react";
 import { FaGithub } from "react-icons/fa";
 import { XMarkIcon } from "@heroicons/react/20/solid";
 import { ShareModal } from "./speedtest/ShareModal";
@@ -34,7 +34,6 @@ import {
 import {
   Server,
   SpeedTestResult,
-  TestProgress as TestProgressType,
   TimeRange,
   TestOptions,
   PaginatedResponse,
@@ -43,7 +42,6 @@ import {
 } from "@/types/types";
 import {
   useQuery,
-  useMutation,
   useQueryClient,
   useInfiniteQuery,
 } from "@tanstack/react-query";
@@ -57,7 +55,10 @@ import {
   getPublicHistory,
 } from "@/api/speedtest";
 import { settingsApi } from "@/api/settings";
+import { createSpeedTestRunner, describeSpeeds } from "@/utils/speedTestRunner";
 import { motion, AnimatePresence } from "motion/react";
+
+const speedTestRunner = createSpeedTestRunner({ runSpeedTest, getSpeedTestStatus });
 
 interface MainProps {
   isPublic?: boolean;
@@ -100,15 +101,12 @@ export default function Main({ isPublic = false }: MainProps) {
     testType: "speedtest",
     servers: [],
   });
-  const [progress, setProgress] = useState<TestProgressType | null>(null);
-  const [testStatus, setTestStatus] = useState<"idle" | "running" | "complete">(
-    "idle"
-  );
+  const speedTestRun = useSyncExternalStore(speedTestRunner.subscribe, speedTestRunner.getRun);
+  const progress = speedTestRun?.progress ?? null;
   const [timeRange, setTimeRange] = useState<TimeRange>(() => {
     const saved = localStorage.getItem("speedtest-time-range");
     return (saved as TimeRange) || "1w";
   });
-  const [isLoading, setIsLoading] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState(() => {
     const saved = localStorage.getItem("netronome-active-tab");
@@ -266,25 +264,6 @@ export default function Main({ isPublic = false }: MainProps) {
     console.log("[Main] Schedules data updated:", schedules);
   }, [schedules]);
 
-  // Mutations
-  const speedTestMutation = useMutation({
-    mutationFn: runSpeedTest,
-    onMutate: () => {
-      console.log("Starting speed test with options:", options);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["history"] });
-      queryClient.invalidateQueries({ queryKey: ["history-chart"] });
-      setProgress(null);
-      setTestStatus("complete");
-    },
-    onError: (error: Error) => {
-      setError(error.message);
-      setTestStatus("idle");
-      console.error("Speed test error:", error);
-    },
-  });
-
   const handleServerSelect = (server: Server) => {
     setServerSelection((selection) => {
       const prev = selection.testType === testType ? selection.servers : [];
@@ -302,6 +281,7 @@ export default function Main({ isPublic = false }: MainProps) {
   };
 
   const runTest = async () => {
+    if (speedTestRunner.getRun()) return;
     if (selectedServers.length === 0) {
       setError("Please select at least one server");
       showToast("Please select a server", "warning");
@@ -309,163 +289,45 @@ export default function Main({ isPublic = false }: MainProps) {
     }
 
     setError(null);
-    setTestStatus("running");
-    setIsLoading(true);
+    const testTypeName =
+      testType === "iperf"
+        ? "iperf3"
+        : testType === "librespeed"
+        ? "Librespeed"
+        : "Speedtest";
+    showToast(`${testTypeName} test started`, "success", {
+      description: `Testing ${selectedServers[0].host}`,
+    });
 
-    // Initialize progress with correct type flags
-    if (testType === "iperf") {
-      setProgress({
-        currentServer: selectedServers[0].name,
-        currentTest: "download",
-        currentSpeed: 0,
-        isComplete: false,
-        type: "download",
-        speed: 0,
-        latency: 0,
-        isScheduled: false,
-        progress: 0,
-        isIperf: true,
-        isLibrespeed: false,
-      });
-    } else if (testType === "librespeed") {
-      setProgress({
-        currentServer: selectedServers[0].name,
-        currentTest: "running",
-        currentSpeed: 0,
-        isComplete: false,
-        type: "running",
-        speed: 0,
-        latency: 0,
-        isScheduled: false,
-        progress: 0,
-        isIperf: false,
-        isLibrespeed: true,
-      });
-    }
-
+    const testOptions = {
+      ...options,
+      useIperf: testType === "iperf",
+      useLibrespeed: testType === "librespeed",
+      serverIds:
+        testType === "speedtest" || testType === "librespeed"
+          ? selectedServers.map((s) => s.id)
+          : [],
+      serverHost: testType === "iperf" ? selectedServers[0].host : undefined,
+      serverName: testType === "iperf" ? selectedServers[0].name : undefined,
+      isPublicServer: testType === "librespeed" ? (selectedServers[0]?.isPublic ?? false) : false,
+    };
     try {
-      // Show toast when test starts
-      const testTypeName =
-        testType === "iperf"
-          ? "iperf3"
-          : testType === "librespeed"
-          ? "Librespeed"
-          : "Speedtest";
-      showToast(`${testTypeName} test started`, "success", {
-        description: `Testing ${selectedServers[0].host}`,
-      });
-
-      await speedTestMutation.mutateAsync({
-        ...options,
-        useIperf: testType === "iperf",
-        useLibrespeed: testType === "librespeed",
-        serverIds:
-          testType === "speedtest" || testType === "librespeed"
-            ? selectedServers.map((s) => s.id)
-            : [],
-        serverHost: testType === "iperf" ? selectedServers[0].host : undefined,
-        serverName: testType === "iperf" ? selectedServers[0].name : undefined,
-        isPublicServer: testType === "librespeed" ? (selectedServers[0]?.isPublic ?? false) : false,
+      const outcome = await speedTestRunner.start(testOptions);
+      queryClient.invalidateQueries({ queryKey: ["history"] });
+      queryClient.invalidateQueries({ queryKey: ["history-chart"] });
+      showToast("Speed test completed", "success", {
+        description: describeSpeeds(testOptions, outcome),
       });
     } catch (error) {
       console.error("Error running test:", error);
       const errorMessage =
         error instanceof Error ? error.message : "An unknown error occurred";
       setError(errorMessage);
-      setTestStatus("idle");
       showToast("Failed to start speed test", "error", {
         description: errorMessage,
       });
-    } finally {
-      setIsLoading(false);
     }
   };
-
-  useEffect(() => {
-    if (testStatus === "running") {
-      const pollInterval = setInterval(async () => {
-        try {
-          const update = await getSpeedTestStatus();
-
-          if (update) {
-            // Debug log for test updates
-            if (
-              update.testType === "iperf3" ||
-              update.testType === "speedtest"
-            ) {
-              console.log(`${update.testType} update:`, {
-                type: update.type,
-                speed: update.speed,
-                progress: update.progress,
-                isComplete: update.isComplete,
-                testType: update.testType,
-                serverName: update.serverName,
-                timestamp: new Date().toISOString(),
-              });
-            }
-
-            setProgress((prev) => {
-              const baseProgress = {
-                currentServer: update.serverName || "",
-                currentTest: update.type,
-                currentSpeed: update.speed || 0,
-                isComplete: update.isComplete,
-                type: update.type,
-                speed: update.speed || 0,
-                latency:
-                  typeof update.latency === "string"
-                    ? parseFloat(update.latency)
-                    : update.latency || 0,
-                isScheduled: update.isScheduled,
-                progress: update.progress || 0,
-                // Preserve isIperf/isLibrespeed state if testType is not provided
-                isIperf: update.testType
-                  ? update.testType === "iperf3"
-                  : prev?.isIperf || false,
-                isLibrespeed: update.testType
-                  ? update.testType === "librespeed"
-                  : prev?.isLibrespeed || false,
-              };
-
-              if (!prev) {
-                return baseProgress;
-              }
-
-              // For iperf3 and speedtest.net, always update to show live progress
-              // The backend already throttles updates to once per second
-
-              return {
-                ...prev,
-                ...baseProgress,
-              };
-            });
-
-            if (update.isComplete && update.type !== "download") {
-              setTestStatus("complete");
-              setProgress(null);
-              await Promise.all([
-                queryClient.invalidateQueries({ queryKey: ["history"] }),
-                queryClient.invalidateQueries({ queryKey: ["history-chart"] }),
-                queryClient.invalidateQueries({ queryKey: ["schedules"] }),
-              ]);
-              // Show success toast with test results
-              if (update.download && update.upload) {
-                showToast("Speed test completed", "success", {
-                  description: `Download: ${update.download.toFixed(
-                    2
-                  )} Mbps, Upload: ${update.upload.toFixed(2)} Mbps`,
-                });
-              }
-            }
-          }
-        } catch (error) {
-          console.error("Test status check error:", error);
-        }
-      }, 2000); // Poll every 2 seconds to match both speedtest.net and iperf3
-
-      return () => clearInterval(pollInterval);
-    }
-  }, [testStatus, queryClient, testType]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -614,7 +476,7 @@ export default function Main({ isPublic = false }: MainProps) {
                 onOptionsChange={setOptions}
                 testType={testType}
                 onTestTypeChange={setTestType}
-                isLoading={isLoading}
+                isLoading={speedTestRun !== null}
                 onRunTest={runTest}
                 progress={progress}
                 allServers={allServers}

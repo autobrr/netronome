@@ -9,6 +9,7 @@ import {
   apiNavigateFallbackDenylist,
   exportNetworkOnlyRoute,
   speedtestServersNetworkOnlyRoute,
+  speedtestStatusNetworkOnlyRoute,
 } from "./pwaRuntimeCaching.ts";
 
 test("server catalogue requests bypass PWA runtime caches", () => {
@@ -24,6 +25,18 @@ test("server catalogue requests bypass PWA runtime caches", () => {
   assert.doesNotMatch(
     "https://netronome.example/api/server-status",
     speedtestServersNetworkOnlyRoute.urlPattern,
+  );
+});
+
+test("speed test status bypasses PWA runtime caches", () => {
+  assert.equal(speedtestStatusNetworkOnlyRoute.handler, "NetworkOnly");
+  assert.match(
+    "https://netronome.example/netronome/api/speedtest/status?runId=1",
+    speedtestStatusNetworkOnlyRoute.urlPattern,
+  );
+  assert.doesNotMatch(
+    "https://netronome.example/api/speedtest/history?timeRange=1w",
+    speedtestStatusNetworkOnlyRoute.urlPattern,
   );
 });
 

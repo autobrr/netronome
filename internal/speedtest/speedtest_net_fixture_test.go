@@ -170,6 +170,10 @@ func (n *fixtureNetwork) install(runner *SpeedtestNetRunner) {
 	runner.configureTransport = n.configureTransport
 }
 
+func silentProgress() *runProgress {
+	return startRunProgress(&types.TestOptions{}, func(types.SpeedUpdate) {})
+}
+
 type fixtureLink struct {
 	mu             sync.Mutex
 	bytesPerSecond float64
@@ -254,6 +258,7 @@ type serviceFixture struct {
 	network *fixtureNetwork
 	mu      sync.Mutex
 	events  map[string][]string
+	onEvent func(event string)
 }
 
 var thresholdEvents = []string{
@@ -271,6 +276,9 @@ func withServiceFixture(t *testing.T, cfg config.SpeedTestConfig, servers []*fix
 		fixture.mu.Lock()
 		defer fixture.mu.Unlock()
 		event := path.Base(r.URL.Path)
+		if fixture.onEvent != nil {
+			fixture.onEvent(event)
+		}
 		fixture.events[event] = append(fixture.events[event], string(message))
 	}))
 	receiver.Config.SetKeepAlivesEnabled(false)
