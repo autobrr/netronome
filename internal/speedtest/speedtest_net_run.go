@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	speedtestNetRunLimit = 5 * time.Minute
-	discoveryTimeout     = serverCatalogueFetchTimeout
+	speedtestNetRunLimit     = 5 * time.Minute
+	speedtestNetAttemptLimit = 2
+	discoveryTimeout         = serverCatalogueFetchTimeout
 )
 
 var (

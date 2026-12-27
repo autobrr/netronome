@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -81,6 +82,39 @@ func (e *speedtestNetError) server() string {
 		return e.ServerName + e.ServerID
 	}
 	return fmt.Sprintf("%s (%s)", e.ServerName, e.ServerID)
+}
+
+func (e *speedtestNetError) endedRun() bool {
+	return errors.Is(e.Reason, errRunCancelled) || errors.Is(e.Reason, errRunDeadline)
+}
+
+// speedtestNetErrors holds the failures of one run in the order of its attempts.
+type speedtestNetErrors []*speedtestNetError
+
+func (e speedtestNetErrors) Error() string {
+	messages := make([]string, 0, len(e))
+	for _, failure := range e {
+		messages = append(messages, failure.Error())
+	}
+	return strings.Join(messages, "; ")
+}
+
+func (e speedtestNetErrors) Unwrap() []error {
+	failures := make([]error, 0, len(e))
+	for _, failure := range e {
+		failures = append(failures, failure)
+	}
+	return failures
+}
+
+func speedtestNetFailures(err error) speedtestNetErrors {
+	if failures, ok := errors.AsType[speedtestNetErrors](err); ok {
+		return failures
+	}
+	if failure, ok := errors.AsType[*speedtestNetError](err); ok {
+		return speedtestNetErrors{failure}
+	}
+	return nil
 }
 
 type rawPing struct {
@@ -183,7 +217,7 @@ func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, progress *runProgre
 	}
 }
 
-func (a *speedtestNetAttempt) run(ctx context.Context, opts *types.TestOptions) (speedtestNetMeasurement, error) {
+func (a *speedtestNetAttempt) run(ctx context.Context, opts *types.TestOptions) (speedtestNetMeasurement, *speedtestNetError) {
 	defer a.client.transport.CloseIdleConnections()
 
 	var err error
@@ -223,7 +257,7 @@ func (a *speedtestNetAttempt) report(ctx context.Context, update types.SpeedUpda
 	a.progress.reportDuring(ctx, update)
 }
 
-func (a *speedtestNetAttempt) fail(ctx context.Context, phase speedtestNetPhase, reason error) error {
+func (a *speedtestNetAttempt) fail(ctx context.Context, phase speedtestNetPhase, reason error) *speedtestNetError {
 	return &speedtestNetError{
 		ServerID:   a.server.ID,
 		ServerName: a.server.Sponsor,
@@ -677,5 +711,5 @@ func logSpeedtestNetFailure(err error, opts *types.TestOptions) {
 			Str("phase", string(failure.Phase)).
 			AnErr("reason", failure.Reason)
 	}
-	event.Msg("Speedtest.net test failed")
+	event.Msg("Speedtest.net attempt failed")
 }

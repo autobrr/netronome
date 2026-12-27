@@ -50,23 +50,41 @@ Netronome adjusts the size of each upload request to the upload speed and the nu
 
 ### Servers
 
-The server list shows the Speedtest.net servers, nearest first. Netronome keeps the list for 30 minutes. If you do not select a server, Netronome uses the nearest one.
+The server list shows the Speedtest.net servers, nearest first. Netronome keeps the list for 30 minutes.
+
+If you select a speed test server, Netronome uses only that server.
+
+If you do not select a server, Netronome sends a short ping to each server in the list. An HTTP error response does not count as an answer. In a schedule, "Closest server (auto)" tells Netronome to select the server.
+
+Netronome finds the nearest server that answers. It compares that server with all other servers that answer and are at most 5 kilometers farther away. Netronome selects the server with the lowest latency in this group.
+
+If no server answers, Netronome tries the nearest server.
 
 To use a server that is not in the list, type its ID in the Server ID field and add it. Netronome then asks Speedtest.net for the server with that ID.
 
 Some servers redirect HTTP requests to HTTPS. Before the test starts, Netronome follows redirects to find the initial address for the test.
 
-Netronome uses the selected Speedtest.net server ID for the full test. The server can redirect individual requests to other addresses. Netronome saves the result under the selected ID.
+Netronome uses one Speedtest.net server ID per attempt. The server can redirect individual requests to other addresses. Netronome saves the result under the selected ID.
 
 ### Failed tests
 
-For Speedtest.net, the ping test and each download or upload test that you enable must succeed. If Netronome detects an expired time limit at or before the [final decision](#saving-results), the test fails.
+For Speedtest.net, the ping test and each download or upload test that you enable must succeed.
+
+If Netronome selects the server automatically and one of these tests fails, Netronome repeats the full speed test once on a different server. If a part of the test reaches its time limit, Netronome counts that part as a failure.
+
+Netronome uses the same [selection rule](#servers) for the remaining servers in the list. If the list has no other server, the speed test fails.
+
+If Netronome transfers data with two servers, the speed test can use more data.
+
+Both attempts share the [time limit for the full speed test](#speedtestnet). Netronome restarts the download and upload time limits for the second server. If the full speed test reaches its time limit at or before the [final decision](#saving-results), the speed test fails.
+
+If the second attempt succeeds, Netronome saves only the result from the second server. Netronome sends the configured notifications for that result and skips Speed Test Failed. The log names the first server and shows which part of the test failed and why.
 
 Netronome excludes HTTP error responses from the data transfer and latency measurements.
 
-If a measurement fails, Netronome saves no result for that test. The history and the charts omit the failed test. Each chart draws a line between the results before and after the failed test. Earlier results stay in the history.
+If the speed test fails, Netronome saves no result for that test. The history and the charts omit the failed test. Each chart draws a line between the results before and after the failed test. Earlier results stay in the history.
 
-On a slow connection, Netronome can still save a result, for example 0.1 Mbit/s.
+A low speed, for example 0.1 Mbit/s, does not cause a second attempt. Netronome can still save the result.
 
 Netronome sends one Speed Test Failed event for each failed test. To get an alert, [add a rule](/configuration/notifications/) for this event.
 
@@ -147,5 +165,7 @@ The custom file is a JSON array in the `librespeed-cli` server format:
 For all three providers, Netronome limits scheduled tests to 5 minutes. Neither `speedtest.timeout` nor `speedtest.librespeed.timeout` sets this limit. For Speedtest.net, the limit applies until Netronome makes its [final decision to save the result](#saving-results).
 
 Netronome still applies the time limits for each part of the test. These include the [Speedtest.net download and upload limits](#speedtestnet).
+
+If a scheduled Speedtest.net test [fails](#failed-tests), Netronome waits until the next scheduled time.
 
 To set up schedules, see [Scheduling](/configuration/scheduling/).

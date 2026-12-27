@@ -260,11 +260,15 @@ func (n *Notifier) SendNotification(category, eventType string, message string, 
 func (n *Notifier) SendSpeedTestNotification(result *SpeedTestResult) error {
 	// Check for various conditions
 	if result.Failed {
-		message := fmt.Sprintf("[FAIL] Speed Test Failed - Provider: **%s** | Server: **%s**", result.Provider, result.ServerName)
-		if result.FailedPhase != "" {
-			message += fmt.Sprintf(" | Phase: **%s** | Reason: %s", result.FailedPhase, result.FailureReason)
+		var message strings.Builder
+		fmt.Fprintf(&message, "[FAIL] Speed Test Failed - Provider: **%s** | Server: **%s**", result.Provider, result.ServerName)
+		for i, failure := range result.Failures {
+			if i > 0 && failure.ServerName != "" {
+				fmt.Fprintf(&message, " | Retry Server: **%s**", failure.ServerName)
+			}
+			fmt.Fprintf(&message, " | Phase: **%s** | Reason: %s", failure.Phase, failure.Reason)
 		}
-		return n.SendNotification(database.NotificationCategorySpeedtest, database.NotificationEventSpeedtestFailed, message, nil)
+		return n.SendNotification(database.NotificationCategorySpeedtest, database.NotificationEventSpeedtestFailed, message.String(), nil)
 	}
 
 	// Send test completion notification
@@ -639,6 +643,12 @@ type SpeedTestResult struct {
 	ISP        string
 	Failed     bool
 
-	FailedPhase   string
-	FailureReason string
+	Failures []SpeedTestFailure
+}
+
+// SpeedTestFailure explains why one attempt of a failed test did not produce a result.
+type SpeedTestFailure struct {
+	ServerName string
+	Phase      string
+	Reason     string
 }

@@ -6,8 +6,11 @@ package speedtest_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -68,6 +71,52 @@ func postTest(t *testing.T, api http.Handler, runID, serverID, options string) *
 	recorder := httptest.NewRecorder()
 	api.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/speedtest", strings.NewReader(body)))
 	return recorder
+}
+
+func TestAutomaticAPIRequestRetriesOnAnotherServer(t *testing.T) {
+	for name, body := range map[string]string{
+		"no IDs":    `{"runId":"followed","enableDownload":true,"enableUpload":true}`,
+		"empty IDs": `{"runId":"followed","serverIds":[],"enableDownload":true,"enableUpload":true}`,
+	} {
+		for _, bothFail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, both fail: %t", name, bothFail), func(t *testing.T) {
+				speedtest.WithRejectedUploads(t, bothFail, func(t *testing.T, service speedtest.Service, db database.Service) {
+					api, _ := newStatusAPI(service, db)
+					response := httptest.NewRecorder()
+					api.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/speedtest", strings.NewReader(body)))
+
+					stored := httptest.NewRecorder()
+					api.ServeHTTP(stored, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/speedtest/history?timeRange=all&page=1&limit=10", http.NoBody))
+					require.Equal(t, http.StatusOK, stored.Code)
+					var history types.PaginatedSpeedTests
+					require.NoError(t, json.Unmarshal(stored.Body.Bytes(), &history))
+					final := readStatus(t, api, "?runId="+followedRun)
+
+					if bothFail {
+						assert.Equal(t, http.StatusInternalServerError, response.Code)
+						for _, server := range []string{speedtest.FixtureServerName, speedtest.OtherFixtureServerName} {
+							assert.Contains(t, response.Body.String(), "upload failed on server "+server)
+						}
+						assert.Empty(t, history.Data)
+						assert.Equal(t, types.SpeedUpdate{RunID: followedRun, Revision: final.Revision, RunEnded: final.RunEnded}, final)
+						return
+					}
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					var result map[string]any
+					require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+					assert.Equal(t, speedtest.OtherFixtureServerID, result["serverId"])
+					assert.ElementsMatch(t, []string{
+						"id", "timestamp", "server", "serverId", "serverHost", "serverCity", "downloadSpeed", "uploadSpeed", "latency", "jitter",
+					}, slices.Collect(maps.Keys(result)))
+					require.Len(t, history.Data, 1)
+					assert.Equal(t, speedtest.OtherFixtureServerName, history.Data[0].ServerName)
+					assert.InDelta(t, result["uploadSpeed"], history.Data[0].UploadSpeed, 1e-9)
+					assert.True(t, final.IsComplete)
+					assert.Equal(t, speedtest.OtherFixtureServerName, final.ServerName)
+				})
+			})
+		}
+	}
 }
 
 func isRunning(ended <-chan struct{}) bool {
