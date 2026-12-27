@@ -4,13 +4,23 @@
 package speedtest
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/autobrr/netronome/internal/types"
 )
+
+func TestOnlySpeedtestNetResultsFollowTheCaller(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Error(t, saveContext(ctx, "speedtest").Err())
+	require.NoError(t, saveContext(ctx, "librespeed").Err())
+	require.NoError(t, saveContext(ctx, "iperf3").Err())
+}
 
 func TestResultForStorage(t *testing.T) {
 	createdAt := time.Date(2026, time.September, 15, 1, 2, 3, 0, time.UTC)

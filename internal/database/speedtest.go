@@ -14,7 +14,6 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 
-	"github.com/autobrr/netronome/internal/config"
 	"github.com/autobrr/netronome/internal/types"
 )
 
@@ -210,38 +209,56 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	}
 	data["created_at"] = result.CreatedAt
 
-	var id int64
-
-	switch s.config.Type {
-	case config.Postgres:
-		query := s.sqlBuilder.Insert("speed_tests").
-			SetMap(data).
-			Suffix("RETURNING id")
-
-		sqlStr, args, err := query.ToSql()
-		if err != nil {
-			return nil, fmt.Errorf("failed to build query: %w", err)
-		}
-
-		err = s.db.QueryRowContext(ctx, sqlStr, args...).Scan(&id)
-		if err != nil {
-			return nil, fmt.Errorf("failed to save speed test: %w", err)
-		}
-
-	case config.SQLite:
-		res, err := s.insert(ctx, "speed_tests", data)
-		if err != nil {
-			return nil, fmt.Errorf("failed to save speed test: %w", err)
-		}
-
-		id, err = res.LastInsertId()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get last insert ID: %w", err)
-		}
+	sqlStr, args, err := s.sqlBuilder.Insert("speed_tests").SetMap(data).Suffix("RETURNING id").ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
-
+	uncommitted, abandon := context.WithCancel(context.WithoutCancel(ctx))
+	defer abandon()
+	tx, id, err := s.insertUntilDone(ctx, uncommitted, sqlStr, args)
+	if err != nil {
+		return nil, fmt.Errorf("failed to save speed test: %w", err)
+	}
+	deadline, limited := ctx.Deadline()
+	expired := limited && !time.Now().Before(deadline)
+	if expired || ctx.Err() != nil {
+		return nil, fmt.Errorf("failed to commit speed test: %w", cmp.Or(ctx.Err(), context.DeadlineExceeded))
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to commit speed test: %w", err)
+	}
 	result.ID = id
 	return &result, nil
+}
+
+// lib/pq waits for a reply even after its context ends. The end of uncommitted rolls back what is left behind.
+func (s *service) insertUntilDone(ctx, uncommitted context.Context, query string, args []any) (*sql.Tx, int64, error) {
+	type inserted struct {
+		tx  *sql.Tx
+		id  int64
+		err error
+	}
+	reply := make(chan inserted, 1)
+	go func() {
+		tx, err := s.db.BeginTx(uncommitted, nil)
+		if err != nil {
+			reply <- inserted{err: err}
+			return
+		}
+		var id int64
+		if err := tx.QueryRowContext(uncommitted, query, args...).Scan(&id); err != nil {
+			_ = tx.Rollback()
+			reply <- inserted{err: err}
+			return
+		}
+		reply <- inserted{tx: tx, id: id}
+	}()
+	select {
+	case row := <-reply:
+		return row.tx, row.id, cmp.Or(ctx.Err(), row.err)
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	}
 }
 
 type speedTestResultIdentity struct {

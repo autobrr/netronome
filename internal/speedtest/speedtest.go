@@ -70,6 +70,7 @@ func New(db database.Service, cfg config.SpeedTestConfig, notifier *notification
 
 func (s *service) SetBroadcastUpdate(broadcastUpdate func(types.SpeedUpdate)) {
 	s.broadcastUpdate = broadcastUpdate
+	s.speedtestNetRunner.SetProgressCallback(broadcastUpdate)
 }
 
 func (s *service) SetBroadcastTracerouteUpdate(broadcastUpdate func(types.TracerouteUpdate)) {
@@ -105,10 +106,10 @@ func (s *service) RunIperfTest(ctx context.Context, opts *types.TestOptions) (*t
 }
 
 // RunTest runs a speed test and saves the result. If the test fails, it sends
-// the failed speed test notification.
+// the failed speed test notification, unless the caller cancelled a Speedtest.net test.
 func (s *service) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
 	result, err := s.runTest(ctx, opts)
-	if err != nil {
+	if err != nil && !errors.Is(err, errRunCancelled) {
 		s.notifyFailure(opts, err)
 	}
 	return result, err
@@ -157,7 +158,7 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 		return s.RunLibrespeedTest(ctx, opts)
 	}
 
-	if opts.UseIperf && opts.ServerHost != "" {
+	if !opts.UsesSpeedtestNet() {
 		log.Info().Str("server_host", opts.ServerHost).Msg("Using iperf3 runner")
 
 		// Only iperf3 needs a separate ping test since it doesn't handle ping natively
@@ -194,7 +195,8 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 
 	// Default to speedtest.net runner
 	log.Info().Msg("Using speedtest.net runner (handles ping natively)")
-	s.speedtestNetRunner.SetProgressCallback(s.broadcastUpdate)
+	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
+	defer cancel()
 	result, err := s.speedtestNetRunner.RunTest(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("speedtest.net test failed: %w", err)
@@ -206,7 +208,7 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 			ServerName: result.Server,
 			ServerHost: result.ServerHost,
 			Phase:      phaseStorage,
-			Reason:     &measurementError{summary: "the result was not saved", cause: err},
+			Reason:     runError(ctx, &measurementError{summary: "the result was not saved", cause: err}),
 		})
 	}
 	s.broadcastSpeedtestNetCompletion(result, opts)

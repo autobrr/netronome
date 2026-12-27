@@ -28,7 +28,7 @@ import (
 
 const (
 	fixtureResponseDelay   = 50 * time.Millisecond
-	libraryWorkerExitDelay = 2 * time.Second
+	libraryWorkerExitDelay = 16 * time.Second
 )
 
 type fixtureServer struct {
@@ -53,6 +53,8 @@ type fixtureNetwork struct {
 	requests map[string]int
 	progress []types.SpeedUpdate
 	web      *httptest.Server
+	observe  func(types.SpeedUpdate)
+	handle   func(http.ResponseWriter, *http.Request) (handled bool)
 }
 
 func newFixtureNetwork(t *testing.T, servers ...*fixtureServer) *fixtureNetwork {
@@ -66,6 +68,9 @@ func newFixtureNetwork(t *testing.T, servers ...*fixtureServer) *fixtureNetwork 
 }
 
 func (n *fixtureNetwork) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if n.handle != nil && n.handle(w, r) {
+		return
+	}
 	if r.Host == "www.speedtest.net" && r.URL.Path == "/api/js/servers" {
 		n.serveCatalogue(w)
 		return
@@ -123,8 +128,11 @@ func (n *fixtureNetwork) requestCount(key string) int {
 
 func (n *fixtureNetwork) recordProgress(update types.SpeedUpdate) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	n.progress = append(n.progress, update)
+	n.mu.Unlock()
+	if n.observe != nil {
+		n.observe(update)
+	}
 }
 
 func (n *fixtureNetwork) completedUpdates() int {

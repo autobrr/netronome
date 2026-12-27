@@ -101,12 +101,15 @@ func (r *SpeedtestNetRunner) SetProgressCallback(callback func(types.SpeedUpdate
 // Requested IDs omitted from the public list are looked up directly before the test is rejected.
 // The result holds only validated measurements: if one enabled phase fails, the whole run fails.
 func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
+	defer cancel()
+
 	log.Debug().
 		Bool("isScheduled", opts.IsScheduled).
 		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
 		Msg("Starting speedtest.net test")
 
-	selectedServer, err := r.selectServer(ctx, opts)
+	selectedServer, err := r.discoverServer(ctx, opts)
 	if err != nil {
 		logSpeedtestNetFailure(err, opts)
 		return nil, err
@@ -142,6 +145,17 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 	return result, nil
 }
 
+func (r *SpeedtestNetRunner) discoverServer(run context.Context, opts *types.TestOptions) (*st.Server, error) {
+	ctx, cancel := context.WithTimeout(run, discoveryTimeout)
+	defer cancel()
+
+	server, err := r.selectServer(ctx, opts)
+	if stopped := runError(run, phaseError(ctx, discoveryTimeout, nil)); stopped != nil {
+		return nil, &speedtestNetError{Phase: phaseDiscovery, Reason: stopped}
+	}
+	return server, err
+}
+
 func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestOptions) (*st.Server, error) {
 	requestedID := ""
 	if len(opts.ServerIDs) > 0 {
@@ -149,6 +163,7 @@ func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestO
 	}
 	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
 	defer client.transport.CloseIdleConnections()
+	client.http.Transport = cancelRequestsWith(ctx, client.http.Transport)
 
 	serverList, err := r.listServers(ctx, client.Speedtest)
 	if err != nil {

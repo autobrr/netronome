@@ -28,7 +28,7 @@ func NewResultHandler(db database.Service, notifier *notifications.Notifier) *De
 	}
 }
 
-// SaveResult persists a completed test with a detached deadline and then sends its notification.
+// SaveResult persists a completed test and then sends its notification.
 func (h *DefaultResultHandler) SaveResult(ctx context.Context, result *Result, testType string, opts *types.TestOptions) error {
 	log.Debug().
 		Str("test_type", testType).
@@ -39,9 +39,7 @@ func (h *DefaultResultHandler) SaveResult(ctx context.Context, result *Result, t
 		Float64("jitter", result.Jitter).
 		Msg("Preparing to save test results to database")
 
-	// Give the DB write up to 10s, detached from the caller's deadline/cancellation
-	// (a test that overran the speedtest timeout must still persist its result) while keeping values.
-	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	saveCtx, saveCancel := context.WithTimeout(saveContext(ctx, testType), 10*time.Second)
 	defer saveCancel()
 
 	dbResult, err := h.db.SaveSpeedTest(saveCtx, resultForStorage(result, testType, opts, time.Now().UTC()))
@@ -64,6 +62,14 @@ func (h *DefaultResultHandler) SaveResult(ctx context.Context, result *Result, t
 	}
 
 	return nil
+}
+
+func saveContext(ctx context.Context, testType string) context.Context {
+	outlivesItsTimeout := testType != "speedtest"
+	if outlivesItsTimeout {
+		return context.WithoutCancel(ctx)
+	}
+	return ctx
 }
 
 // resultForStorage maps a completed run to persistence fields, retaining legacy name-based ID fallbacks.
