@@ -100,7 +100,11 @@ func (r *SpeedtestNetRunner) SetProgressCallback(callback func(types.SpeedUpdate
 // RunTest executes a Speedtest.net test against a requested server or the nearest available server.
 // Requested IDs omitted from the public list are looked up directly before the test is rejected.
 // The result holds only validated measurements: if one enabled phase fails, the whole run fails.
+// The run ends when ctx ends or after speedtestNetRunLimit, whichever comes first.
 func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
+	defer cancel()
+
 	log.Debug().
 		Bool("isScheduled", opts.IsScheduled).
 		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
@@ -142,17 +146,32 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 	return result, nil
 }
 
-func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestOptions) (*st.Server, error) {
-	requestedID := ""
-	if len(opts.ServerIDs) > 0 {
-		requestedID = opts.ServerIDs[0]
+func (r *SpeedtestNetRunner) selectServer(run context.Context, opts *types.TestOptions) (*st.Server, error) {
+	ctx, cancel := context.WithTimeout(run, discoveryTimeout)
+	defer cancel()
+
+	server, err := r.discoverServer(ctx, opts)
+	if stopped := runError(run, phaseError(ctx, discoveryTimeout, nil)); stopped != nil {
+		return nil, &speedtestNetError{ServerID: requestedServerID(opts), Phase: phaseDiscovery, Reason: stopped}
 	}
+	return server, err
+}
+
+func requestedServerID(opts *types.TestOptions) string {
+	if len(opts.ServerIDs) == 0 {
+		return ""
+	}
+	return opts.ServerIDs[0]
+}
+
+func (r *SpeedtestNetRunner) discoverServer(ctx context.Context, opts *types.TestOptions) (*st.Server, error) {
 	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
 	defer client.transport.CloseIdleConnections()
+	client.http.Transport = cancelRequestsWith(ctx, client.http.Transport)
 
 	serverList, err := r.listServers(ctx, client.Speedtest)
 	if err != nil {
-		return nil, &speedtestNetError{ServerID: requestedID, Phase: phaseDiscovery, Reason: err}
+		return nil, &speedtestNetError{ServerID: requestedServerID(opts), Phase: phaseDiscovery, Reason: err}
 	}
 
 	var selectedServer *st.Server
@@ -184,7 +203,7 @@ func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestO
 	if selectedServer == nil {
 		if len(opts.ServerIDs) > 0 {
 			return nil, &speedtestNetError{
-				ServerID: requestedID,
+				ServerID: requestedServerID(opts),
 				Phase:    phaseSelection,
 				Reason:   failuref("requested server(s) %v not found in public list or by direct lookup", opts.ServerIDs),
 			}

@@ -32,14 +32,16 @@ func (s *Server) handleSpeedTest(c *gin.Context) {
 	s.lastUpdate = &types.SpeedUpdate{}
 	s.mu.Unlock()
 
-	timeout := time.Duration(s.config.SpeedTest.Timeout) * time.Second
-	if opts.UseLibrespeed {
-		timeout = time.Duration(s.config.SpeedTest.Librespeed.Timeout) * time.Second
+	ctx := c.Request.Context()
+	if !opts.UsesSpeedtestNet() {
+		timeout := time.Duration(s.config.SpeedTest.Timeout) * time.Second
+		if opts.UseLibrespeed {
+			timeout = time.Duration(s.config.SpeedTest.Librespeed.Timeout) * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-
-	// Use configured timeout
-	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
-	defer cancel()
 
 	result, err := s.speedtest.RunTest(ctx, &opts)
 	if err != nil {

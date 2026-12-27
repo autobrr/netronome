@@ -22,6 +22,10 @@ type TestOptions struct {
 	IsPublicServer   bool     `json:"isPublicServer"`
 }
 
+func (o *TestOptions) UsesSpeedtestNet() bool {
+	return !o.UseLibrespeed && (!o.UseIperf || o.ServerHost == "")
+}
+
 type SpeedUpdate struct {
 	Type        string  `json:"type"`
 	ServerName  string  `json:"serverName"`
