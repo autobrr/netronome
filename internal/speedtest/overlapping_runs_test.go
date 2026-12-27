@@ -22,6 +22,7 @@ import (
 
 	"github.com/autobrr/netronome/internal/config"
 	"github.com/autobrr/netronome/internal/database"
+	"github.com/autobrr/netronome/internal/scheduler"
 	"github.com/autobrr/netronome/internal/server"
 	"github.com/autobrr/netronome/internal/speedtest"
 	"github.com/autobrr/netronome/internal/types"
@@ -117,6 +118,32 @@ func TestAutomaticAPIRequestRetriesOnAnotherServer(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestScheduleContinuesWhenEveryServerFails(t *testing.T) {
+	speedtest.WithRejectedUploads(t, true, func(t *testing.T, service speedtest.Service, db database.Service) {
+		_, runs := newStatusAPI(service, db)
+		schedule, err := db.CreateSchedule(t.Context(), types.Schedule{
+			Interval: "5m", Enabled: true, NextRun: time.Now().UTC().Add(time.Minute),
+			Options: types.TestOptions{EnableDownload: true, EnableUpload: true},
+		})
+		require.NoError(t, err)
+		slots := scheduler.New(db, service, nil, nil, nil)
+		slots.Start(t.Context())
+		time.Sleep(time.Hour)
+		slots.Stop()
+		time.Sleep(5 * time.Minute)
+
+		assert.GreaterOrEqual(t, len(runs.updates), 4, "runs in one hour")
+		for id, updates := range runs.updates {
+			last := updates[len(updates)-1]
+			assert.True(t, last.RunEnded && last.IsScheduled && !last.IsComplete, "run %s: %+v", id, last)
+		}
+		stored, err := db.GetSchedules(t.Context())
+		require.NoError(t, err)
+		require.Len(t, stored, 1)
+		assert.True(t, stored[0].NextRun.After(schedule.NextRun.Add(20*time.Minute)), "next run %s", stored[0].NextRun)
+	})
 }
 
 func isRunning(ended <-chan struct{}) bool {
