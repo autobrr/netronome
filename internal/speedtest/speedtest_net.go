@@ -30,8 +30,6 @@ import (
 )
 
 const (
-	// Some servers reject the library default: https://github.com/showwin/speedtest-go/issues/182.
-	speedtestUserAgent = "Mozilla/5.0 (compatible; Netronome; +https://netrono.me)"
 	// serverCatalogueFetchTimeout bounds each upstream server discovery request.
 	serverCatalogueFetchTimeout     = 30 * time.Second
 	serverCatalogueStoreTimeout     = 30 * time.Second
@@ -149,7 +147,7 @@ func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestO
 	if len(opts.ServerIDs) > 0 {
 		requestedID = opts.ServerIDs[0]
 	}
-	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
+	client := newSpeedtestNetClient(st.DefaultUserAgent, r.config.Connections, r.configureTransport)
 	defer client.transport.CloseIdleConnections()
 
 	serverList, err := r.listServers(ctx, client.Speedtest)
@@ -242,7 +240,6 @@ func resolveServerURL(ctx context.Context, client *http.Client, server *st.Serve
 	if err != nil {
 		return
 	}
-	req.Header.Set("User-Agent", speedtestUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		resp, err = client.Do(req)
@@ -466,7 +463,7 @@ func (r *SpeedtestNetRunner) fetchGlobalServers(ctx context.Context) ([]ServerRe
 
 // fetchSpeedtestServers discovers nearby servers and returns the detected origin for local requests.
 func fetchSpeedtestServers(ctx context.Context, location *ServerLocation) ([]ServerResponse, *ServerLocation, error) {
-	client := newSpeedtestNetClient(0, nil)
+	client := newSpeedtestNetClient(st.DefaultUserAgent, 0, nil)
 	defer client.transport.CloseIdleConnections()
 	var userLocation *ServerLocation
 	if location == nil {

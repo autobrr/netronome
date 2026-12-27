@@ -650,7 +650,7 @@ func TestOnlyMeasurementConnectionsDropUnsentData(t *testing.T) {
 		readErr error
 	}{
 		{"measurement", runner.newAttempt(&st.Server{}, false).client, syscall.ECONNRESET},
-		{"discovery", newSpeedtestNetClient(1, nil), nil},
+		{"discovery", newSpeedtestNetClient(st.DefaultUserAgent, 1, nil), nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
