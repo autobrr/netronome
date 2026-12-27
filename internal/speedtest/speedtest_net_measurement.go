@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -83,6 +84,39 @@ func (e *speedtestNetError) server() string {
 		return e.ServerName + e.ServerID
 	}
 	return fmt.Sprintf("%s (%s)", e.ServerName, e.ServerID)
+}
+
+func (e *speedtestNetError) endedRun() bool {
+	return errors.Is(e.Reason, errRunCancelled) || errors.Is(e.Reason, errRunDeadline)
+}
+
+// speedtestNetErrors holds the failures of one run in the order of its attempts.
+type speedtestNetErrors []*speedtestNetError
+
+func (e speedtestNetErrors) Error() string {
+	messages := make([]string, 0, len(e))
+	for _, failure := range e {
+		messages = append(messages, failure.Error())
+	}
+	return strings.Join(messages, "; ")
+}
+
+func (e speedtestNetErrors) Unwrap() []error {
+	failures := make([]error, 0, len(e))
+	for _, failure := range e {
+		failures = append(failures, failure)
+	}
+	return failures
+}
+
+func speedtestNetFailures(err error) speedtestNetErrors {
+	if failures, ok := errors.AsType[speedtestNetErrors](err); ok {
+		return failures
+	}
+	if failure, ok := errors.AsType[*speedtestNetError](err); ok {
+		return speedtestNetErrors{failure}
+	}
+	return nil
 }
 
 type rawPing struct {
@@ -160,10 +194,10 @@ type speedtestNetAttempt struct {
 	responses       *measurementTransport
 	transferTimeout time.Duration
 	connections     int
-	progress        func(types.SpeedUpdate)
+	progress        *runProgress
 }
 
-func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, isScheduled bool) *speedtestNetAttempt {
+func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, progress *runProgress) *speedtestNetAttempt {
 	client := newSpeedtestNetClient(measurementUserAgent, r.config.Connections, r.configureTransport)
 	client.transport.DialContext = discardUnsentOnClose(client.transport.DialContext)
 	responses := &measurementTransport{next: client.http.Transport}
@@ -181,73 +215,66 @@ func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, isScheduled bool) *
 		responses:       responses,
 		transferTimeout: time.Duration(r.config.Timeout) * time.Second,
 		connections:     r.config.Connections,
-		progress: func(update types.SpeedUpdate) {
-			if r.progressCallback == nil {
-				return
-			}
-			update.ServerName = server.Sponsor
-			update.IsScheduled = isScheduled
-			update.TestType = "speedtest"
-			r.progressCallback(update)
-		},
+		progress:        progress,
 	}
 }
 
-func (a *speedtestNetAttempt) run(ctx context.Context, opts *types.TestOptions) (speedtestNetMeasurement, error) {
+func (a *speedtestNetAttempt) run(ctx context.Context, opts *types.TestOptions) (speedtestNetMeasurement, *speedtestNetError) {
 	defer a.client.transport.CloseIdleConnections()
 
 	var err error
 	measurement := speedtestNetMeasurement{startedAt: time.Now(), server: a.server}
+	phase := phasePing
 	resolveServerURL(ctx, a.client.http, a.server)
 
 	if measurement.ping, err = a.ping(ctx).validate(); err != nil {
-		return speedtestNetMeasurement{}, a.fail(phasePing, err)
+		return speedtestNetMeasurement{}, a.fail(ctx, phase, err)
 	}
-	a.progress(types.SpeedUpdate{Type: "ping", Latency: measurement.ping.latency.String(), Progress: 100})
+	a.report(ctx, types.SpeedUpdate{Type: "ping", Latency: measurement.ping.latency.String(), Progress: 100})
 
 	if opts.EnableDownload {
+		phase = phaseDownload
 		if measurement.download, err = a.download(ctx).validate(); err != nil {
-			return speedtestNetMeasurement{}, a.fail(phaseDownload, err)
+			return speedtestNetMeasurement{}, a.fail(ctx, phase, err)
 		}
-		a.progress(types.SpeedUpdate{Type: "download", Speed: measurement.download.mbps, Progress: 100})
+		a.report(ctx, types.SpeedUpdate{Type: "download", Speed: measurement.download.mbps, Progress: 100})
 	}
 
 	if opts.EnableUpload {
+		phase = phaseUpload
 		if measurement.upload, err = a.upload(ctx).validate(); err != nil {
-			return speedtestNetMeasurement{}, a.fail(phaseUpload, err)
+			return speedtestNetMeasurement{}, a.fail(ctx, phase, err)
 		}
-		a.progress(types.SpeedUpdate{Type: "upload", Speed: measurement.upload.mbps, Progress: 100})
+		a.report(ctx, types.SpeedUpdate{Type: "upload", Speed: measurement.upload.mbps, Progress: 100})
+	}
+	if runError(ctx, nil) != nil {
+		return speedtestNetMeasurement{}, a.fail(ctx, phase, nil)
 	}
 	return measurement, nil
 }
 
-func (a *speedtestNetAttempt) fail(phase speedtestNetPhase, reason error) error {
+func (a *speedtestNetAttempt) report(ctx context.Context, update types.SpeedUpdate) {
+	update.ServerName = a.server.Sponsor
+	update.TestType = "speedtest"
+	a.progress.reportDuring(ctx, update)
+}
+
+func (a *speedtestNetAttempt) fail(ctx context.Context, phase speedtestNetPhase, reason error) *speedtestNetError {
 	return &speedtestNetError{
 		ServerID:   a.server.ID,
 		ServerName: a.server.Sponsor,
 		ServerHost: a.server.Host,
 		Phase:      phase,
-		Reason:     reason,
+		Reason:     runError(ctx, reason),
 	}
-}
-
-func phaseContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
-}
-
-func phaseError(ctx context.Context, timeout time.Duration, err error) error {
-	if ctx.Err() != nil {
-		return failuref("timed out after %s", timeout)
-	}
-	return err
 }
 
 func (a *speedtestNetAttempt) ping(ctx context.Context) rawPing {
-	ctx, cancel := phaseContext(ctx, pingTimeout)
+	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
 
 	err := a.server.PingTestContext(ctx, func(latency time.Duration) {
-		a.progress(types.SpeedUpdate{Type: "ping", Latency: latency.String(), Progress: 100})
+		a.report(ctx, types.SpeedUpdate{Type: "ping", Latency: latency.String(), Progress: 100})
 	})
 	if errors.Is(err, st.ErrConnectTimeout) {
 		err = nil
@@ -261,34 +288,36 @@ func (a *speedtestNetAttempt) ping(ctx context.Context) rawPing {
 }
 
 func (a *speedtestNetAttempt) download(ctx context.Context) rawTransfer {
-	ctx, cancel := phaseContext(ctx, a.transferTimeout)
+	ctx, cancel := context.WithTimeout(ctx, a.transferTimeout)
 	defer cancel()
 
-	a.client.SetCallbackDownload(a.transferProgress("download"))
-	err := a.server.DownloadTestContext(ctx)
+	a.client.SetCallbackDownload(a.transferProgress(ctx, "download"))
+	err := captureUntilDone(ctx, a.transferTimeout, func() error { return a.server.DownloadTestContext(ctx) })
+	if err != nil {
+		return rawTransfer{err: err}
+	}
 	return rawTransfer{
 		bytes:       a.client.GetTotalDownload(),
 		rate:        a.server.DLSpeed,
-		err:         phaseError(ctx, a.transferTimeout, err),
 		lastFailure: a.responses.takeFailure(),
 	}
 }
 
 func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
-	ctx, cancel := phaseContext(ctx, a.transferTimeout)
+	ctx, cancel := context.WithTimeout(ctx, a.transferTimeout)
 	defer cancel()
 
 	var chunk atomic.Int64
 	estimate := a.probeUpload(ctx)
 	if err := phaseError(ctx, a.transferTimeout, nil); err != nil {
-		return rawTransfer{err: err, lastFailure: a.responses.takeFailure()}
+		return rawTransfer{err: err}
 	}
 	chunk.Store(estimate.chunk)
 
-	a.client.SetCallbackUpload(a.transferProgress("upload"))
+	a.client.SetCallbackUpload(a.transferProgress(ctx, "upload"))
 	captureCtx, stopCapture := context.WithCancel(ctx)
 	defer stopCapture()
-	a.client.RegisterUploadHandler(func() {
+	uploads := a.client.RegisterUploadHandler(func() {
 		size := chunk.Load()
 		started := time.Now()
 		if err := a.sendUpload(captureCtx, size); err != nil {
@@ -296,12 +325,17 @@ func (a *speedtestNetAttempt) upload(ctx context.Context) rawTransfer {
 		}
 		a.client.AddTotalUpload(size)
 		chunk.CompareAndSwap(size, min(size*estimate.growth(time.Since(started)), libraryUploadChunk))
-	}).Start(stopCapture, 0)
-
+	})
+	err := captureUntilDone(ctx, a.transferTimeout, func() error {
+		uploads.Start(stopCapture, 0)
+		return nil
+	})
+	if err != nil {
+		return rawTransfer{err: err}
+	}
 	return rawTransfer{
 		bytes:       a.client.GetTotalUpload(),
 		rate:        st.ByteRate(a.client.GetEWMAUploadRate()),
-		err:         phaseError(ctx, a.transferTimeout, nil),
 		lastFailure: a.responses.takeFailure(),
 	}
 }
@@ -539,7 +573,7 @@ func (a *speedtestNetAttempt) sendUpload(ctx context.Context, size int64) (err e
 	return nil
 }
 
-func (a *speedtestNetAttempt) transferProgress(phase string) func(st.ByteRate) {
+func (a *speedtestNetAttempt) transferProgress(ctx context.Context, phase string) func(st.ByteRate) {
 	var startedAt, reportedAt time.Time
 	return func(speed st.ByteRate) {
 		now := time.Now()
@@ -551,7 +585,7 @@ func (a *speedtestNetAttempt) transferProgress(phase string) func(st.ByteRate) {
 			return
 		}
 		reportedAt = now
-		a.progress(types.SpeedUpdate{
+		a.report(ctx, types.SpeedUpdate{
 			Type:     phase,
 			Speed:    speed.Mbps(),
 			Progress: math.Min(100, now.Sub(startedAt).Seconds()/10*100),
@@ -666,6 +700,10 @@ func detachSpeedtestLibraryFromDefaultClient() {
 }
 
 func logSpeedtestNetFailure(err error, opts *types.TestOptions) {
+	if errors.Is(err, errRunCancelled) {
+		log.Info().Err(err).Bool("is_scheduled", opts.IsScheduled).Msg("Speedtest.net test cancelled")
+		return
+	}
 	event := log.Error().Err(err).Bool("is_scheduled", opts.IsScheduled)
 	if failure, ok := errors.AsType[*speedtestNetError](err); ok {
 		event = event.
@@ -675,5 +713,5 @@ func logSpeedtestNetFailure(err error, opts *types.TestOptions) {
 			Str("phase", string(failure.Phase)).
 			AnErr("reason", failure.Reason)
 	}
-	event.Msg("Speedtest.net test failed")
+	event.Msg("Speedtest.net attempt failed")
 }

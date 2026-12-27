@@ -7,6 +7,7 @@ import {
   apiNavigateFallbackDenylist,
   exportNetworkOnlyRoute,
   speedtestServersNetworkOnlyRoute,
+  speedtestStatusNetworkOnlyRoute,
 } from './src/utils/pwaRuntimeCaching'
 
 // Get API details from Netronome env vars
@@ -73,6 +74,7 @@ export default defineConfig({
         navigateFallbackDenylist: apiNavigateFallbackDenylist,
         runtimeCaching: [
           speedtestServersNetworkOnlyRoute,
+          speedtestStatusNetworkOnlyRoute,
           exportNetworkOnlyRoute,
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

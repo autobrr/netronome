@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,20 +21,30 @@ import (
 
 const netronomeUserAgent = "Mozilla/5.0 (compatible; Netronome; +https://netrono.me)"
 
-func rejectLibraryUserAgents(next http.HandlerFunc) http.HandlerFunc {
+type rejectingServers struct {
+	t         *testing.T
+	measuring atomic.Bool
+}
+
+func (s *rejectingServers) head(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.UserAgent(), "showwin/speedtest-go") || strings.HasPrefix(r.UserAgent(), "Go-http-client/") {
+		s.measuring.Store(true)
+		s.serve(next)(w, r)
+	}
+}
+
+func (s *rejectingServers) serve(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		want := st.DefaultUserAgent
+		if s.measuring.Load() {
+			want = netronomeUserAgent
+		}
+		assert.Equal(s.t, []string{want}, r.Header.Values("User-Agent"), "%s %s", r.Method, r.URL)
+		if r.UserAgent() != netronomeUserAgent {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		next(w, r)
-	}
-}
-
-func requireNetronomeUserAgent(t *testing.T, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, []string{netronomeUserAgent}, r.Header.Values("User-Agent"), "%s %s", r.Method, r.URL)
-		rejectLibraryUserAgents(next)(w, r)
 	}
 }
 
@@ -50,49 +59,48 @@ func TestServersThatRejectTheLibraryUserAgentStillWork(t *testing.T) {
 		}
 		redirect(w, r)
 	}
+	const measured, redirected = "1", "2"
 	ok := status(http.StatusOK, "ok")
 	tests := []struct {
-		name     string
-		head     http.HandlerFunc
-		options  *types.TestOptions
-		direct   bool
-		resolved bool
+		name         string
+		head         http.HandlerFunc
+		downloadOnly bool
+		transfers    string
+		redirected   bool
 	}{
-		{name: "direct", head: ok, options: fullTest(), direct: true},
-		{name: "redirect resolved before the test", head: redirect, options: fullTest(), resolved: true},
-		{name: "redirect resolved by the second request", head: dropFirstThenRedirect, options: fullTest(), resolved: true},
-		{name: "each request follows the redirect", head: ok, options: &types.TestOptions{EnableDownload: true}},
+		{name: "direct", head: ok, transfers: measured},
+		{name: "HEAD is not found", head: status(http.StatusNotFound, ""), transfers: measured},
+		{name: "redirect resolved before the test", head: redirect, transfers: redirected, redirected: true},
+		{name: "redirect resolved by the second request", head: dropFirstThenRedirect, transfers: redirected, redirected: true},
+		{name: "each request follows the redirect", head: ok, downloadOnly: true, transfers: redirected, redirected: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			target := healthyServer("2", "Target", 100, 8)
-			target.head = requireNetronomeUserAgent(t, ok)
-			target.ping = rejectLibraryUserAgents(ok)
-			target.download = requireNetronomeUserAgent(t, target.download)
-			target.upload = requireNetronomeUserAgent(t, target.upload)
+			servers := &rejectingServers{t: t}
+			target := healthyServer(redirected, "Target", 100, 8)
+			target.head = servers.head(ok)
+			target.ping = servers.serve(ok)
+			target.download = servers.serve(target.download)
+			target.upload = servers.serve(target.upload)
 
 			source := &fixtureServer{
-				id: "1", name: "Paris", sponsor: "Source", distance: 1,
-				head:     requireNetronomeUserAgent(t, tt.head),
-				ping:     rejectLibraryUserAgents(redirect),
-				download: requireNetronomeUserAgent(t, redirect),
-				upload:   requireNetronomeUserAgent(t, redirect),
+				id: measured, name: "Paris", sponsor: "Source", distance: 1,
+				head: servers.head(tt.head), ping: target.ping, download: target.download, upload: target.upload,
 			}
-			if tt.direct {
-				source.ping, source.download, source.upload = target.ping, target.download, target.upload
+			if tt.redirected {
+				source.ping, source.download, source.upload = servers.serve(redirect), servers.serve(redirect), servers.serve(redirect)
 			}
+			options := &types.TestOptions{EnableDownload: true, EnableUpload: !tt.downloadOnly, ServerIDs: []string{measured}}
 			withServiceFixture(t, fixtureConfig(), []*fixtureServer{source, target}, func(t *testing.T, fixture *serviceFixture) {
-				result, err := fixture.service.RunTest(t.Context(), tt.options)
+				result, err := fixture.service.RunTest(t.Context(), options)
 				require.NoError(t, err)
 				stored := fixture.requireSingleSuccess(t, result)
-				assert.Equal(t, "1", stored.ServerID)
+				assert.Equal(t, measured, stored.ServerID)
 				assert.InEpsilon(t, 8, stored.DownloadSpeed, 0.35)
-				if tt.options.EnableUpload {
+				assert.Positive(t, fixture.network.requestCount(tt.transfers+" download"))
+				if options.EnableUpload {
 					assert.InEpsilon(t, 8, stored.UploadSpeed, 0.35)
-				}
-				if tt.resolved {
-					assert.Positive(t, fixture.network.requestCount("2 head"))
-					assert.Zero(t, fixture.network.requestCount("1 download"))
+					assert.Positive(t, fixture.network.requestCount(tt.transfers+" upload"))
 				}
 			})
 		})
@@ -107,13 +115,13 @@ func TestOnlyMeasurementRequestsIdentifyNetronome(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	runner := NewSpeedtestNetRunner(fixtureConfig(), &memoryServerCatalogueStore{})
-	measurement := runner.newAttempt(&st.Server{}, false).client
+	measurement := runner.newAttempt(&st.Server{}, silentProgress()).client
 	var discovery *st.Speedtest
 	runner.listServers = func(_ context.Context, client *st.Speedtest) (st.Servers, error) {
 		discovery = client
 		return nil, nil
 	}
-	_, err := runner.selectServer(t.Context(), &types.TestOptions{})
+	_, err := runner.candidateServers(t.Context(), &types.TestOptions{})
 	require.Error(t, err)
 
 	tests := []struct {

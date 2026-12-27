@@ -27,6 +27,8 @@ type Result struct {
 	Error         string    `json:"error,omitempty"`
 	Download      float64   `json:"-"`
 	Upload        float64   `json:"-"`
+
+	failedAttempts speedtestNetErrors
 }
 
 // ServerListOptions selects the Speedtest.net source used to populate the retained catalogue.

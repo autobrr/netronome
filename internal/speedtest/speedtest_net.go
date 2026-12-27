@@ -36,7 +36,8 @@ const (
 	serverCatalogueCoordinatePrefix = "location:"
 	sourceKeyLocal                  = "local"
 	sourceKeyGlobal                 = "global"
-	speedtestServerListURL          = "https://www.speedtest.net/api/js/servers"
+	speedtestNetHost                = "www.speedtest.net"
+	speedtestServerListURL          = "https://" + speedtestNetHost + "/api/js/servers"
 	// serverListAttempts limits the requests for one server list when Speedtest.net returns 429.
 	serverListAttempts = 4
 	// nearestServerLimit is how many retained servers the local and coordinate
@@ -62,10 +63,10 @@ type SpeedtestNetRunner struct {
 	listServers        func(context.Context, *st.Speedtest) (st.Servers, error)
 	configureTransport func(*http.Transport)
 	config             config.SpeedTestConfig
-	progressCallback   func(types.SpeedUpdate)
 	catalogueStore     serverCatalogueStore
 	serverFetches      singleflight.Group
 	lastObservation    atomic.Int64
+	exclusions         serverExclusions
 	fetchServers       serverFetcher
 	globalLocations    map[string]ServerLocation
 }
@@ -93,47 +94,80 @@ func NewSpeedtestNetRunner(cfg config.SpeedTestConfig, store serverCatalogueStor
 	return runner
 }
 
-func (r *SpeedtestNetRunner) SetProgressCallback(callback func(types.SpeedUpdate)) {
-	r.progressCallback = callback
-}
-
-// RunTest executes a Speedtest.net test against a requested server or the nearest available server.
+// RunTest executes a Speedtest.net test against a requested server or the nearest server that responds.
 // Requested IDs omitted from the public list are looked up directly before the test is rejected.
-// The result holds only validated measurements: if one enabled phase fails, the whole run fails.
-func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
+// If an automatically selected server fails, RunTest repeats the whole test once on a different server
+// within the same deadline. It never replaces a requested server. The result holds only validated
+// measurements from one server. The error names each server that failed.
+// Automatic selection avoids a server for 24 hours after it failed a test in this process, unless every
+// remaining server failed. A later test of that server with ping, download and upload ends this early.
+func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions, progress *runProgress) (*Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
+	defer cancel()
+
 	log.Debug().
 		Bool("isScheduled", opts.IsScheduled).
 		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
 		Msg("Starting speedtest.net test")
 
-	selectedServer, err := r.selectServer(ctx, opts)
+	candidates, err := r.discoverServers(ctx, opts)
 	if err != nil {
 		logSpeedtestNetFailure(err, opts)
 		return nil, err
 	}
 
+	var failures speedtestNetErrors
+	for len(failures) < speedtestNetAttemptLimit && len(candidates) > 0 {
+		if len(failures) > 0 {
+			progress.report(types.SpeedUpdate{})
+			if stopped := runError(ctx, nil); stopped != nil {
+				failures = append(failures, &speedtestNetError{Phase: phaseSelection, Reason: stopped})
+				break
+			}
+		}
+		server := selectNearestServer(r.exclusions.eligible(candidates))
+		result, failure := r.testServer(ctx, server, opts, progress)
+		if failure == nil {
+			result.failedAttempts = failures
+			return result, nil
+		}
+		logSpeedtestNetFailure(failure, opts)
+		failures = append(failures, failure)
+		if failure.endedRun() {
+			break
+		}
+		candidates = slices.DeleteFunc(candidates, func(candidate *st.Server) bool { return candidate.ID == server.ID })
+	}
+	return nil, failures
+}
+
+func (r *SpeedtestNetRunner) testServer(
+	ctx context.Context, server *st.Server, opts *types.TestOptions, progress *runProgress,
+) (*Result, *speedtestNetError) {
 	log.Info().
 		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
-		Str("server_name", selectedServer.Name).
-		Str("server_host", selectedServer.Host).
-		Str("server_country", selectedServer.Country).
-		Str("provider", selectedServer.Sponsor).
+		Str("server_id", server.ID).
+		Str("server_name", server.Name).
+		Str("server_host", server.Host).
+		Str("server_country", server.Country).
+		Str("provider", server.Sponsor).
 		Bool("enable_download", opts.EnableDownload).
 		Bool("enable_upload", opts.EnableUpload).
 		Msg("Starting speedtest.net test")
 
-	measurement, err := r.newAttempt(selectedServer, opts.IsScheduled).run(ctx, opts)
-	if err != nil {
-		logSpeedtestNetFailure(err, opts)
-		return nil, err
+	startedAt := time.Now()
+	measurement, failure := r.newAttempt(server, progress).run(ctx, opts)
+	r.assessServer(server, startedAt, opts, failure)
+	if failure != nil {
+		return nil, failure
 	}
 
 	result := measurement.result()
 	log.Info().
-		Str("server", selectedServer.Name).
-		Str("server_host", selectedServer.Host).
-		Str("server_country", selectedServer.Country).
-		Str("provider", selectedServer.Sponsor).
+		Str("server", server.Name).
+		Str("server_host", server.Host).
+		Str("server_country", server.Country).
+		Str("provider", server.Sponsor).
 		Str("server_url", measurement.server.URL).
 		Str("latency", result.Latency).
 		Float64("download_mbps", result.DownloadSpeed).
@@ -142,73 +176,105 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 	return result, nil
 }
 
-func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestOptions) (*st.Server, error) {
+func (r *SpeedtestNetRunner) assessServer(
+	server *st.Server, startedAt time.Time, opts *types.TestOptions, failure *speedtestNetError,
+) {
+	switch {
+	case failure == nil && opts.EnableDownload && opts.EnableUpload:
+		r.exclusions.recordFullSuccess(server.ID, startedAt)
+	case failure != nil && !failure.endedRun():
+		if r.exclusions.recordFailure(server.ID, startedAt) {
+			log.Info().
+				Str("server_id", server.ID).
+				Str("server_name", server.Sponsor).
+				Time("excluded_until", time.Now().Add(serverExclusionPeriod)).
+				Msg("Automatic speed tests avoid this server after a failure")
+		}
+	}
+}
+
+func (r *SpeedtestNetRunner) discoverServers(run context.Context, opts *types.TestOptions) (st.Servers, error) {
+	ctx, cancel := context.WithTimeout(run, discoveryTimeout)
+	defer cancel()
+
+	servers, err := r.candidateServers(ctx, opts)
+	if stopped := runError(run, phaseError(ctx, discoveryTimeout, nil)); stopped != nil {
+		return nil, &speedtestNetError{Phase: phaseDiscovery, Reason: stopped}
+	}
+	return servers, err
+}
+
+// candidateServers returns every listed server for an automatic selection, or else only the requested one.
+func (r *SpeedtestNetRunner) candidateServers(ctx context.Context, opts *types.TestOptions) (st.Servers, error) {
 	requestedID := ""
 	if len(opts.ServerIDs) > 0 {
 		requestedID = opts.ServerIDs[0]
 	}
 	client := newSpeedtestNetClient(st.DefaultUserAgent, r.config.Connections, r.configureTransport)
 	defer client.transport.CloseIdleConnections()
+	client.http.Transport = cancelRequestsWith(ctx, rejectFailedProbes(client.http.Transport))
 
-	serverList, err := r.listServers(ctx, client.Speedtest)
+	candidates, err := r.listServers(ctx, client.Speedtest)
 	if err != nil {
 		return nil, &speedtestNetError{ServerID: requestedID, Phase: phaseDiscovery, Reason: err}
 	}
-
-	var selectedServer *st.Server
 	if len(opts.ServerIDs) > 0 {
-		for _, server := range serverList {
-			if slices.Contains(opts.ServerIDs, server.ID) {
-				selectedServer = server
-				break
-			}
-		}
-
-		// Server not in FetchServers() list — try direct lookup by ID
-		if selectedServer == nil {
-			for _, requestedID := range opts.ServerIDs {
-				server, err := client.FetchServerByIDContext(ctx, requestedID)
-				if err == nil && server != nil {
-					log.Info().
-						Str("server_id", requestedID).
-						Str("server_name", server.Name).
-						Msg("Server not in public list, fetched directly by ID")
-					selectedServer = server
-					break
-				}
-				log.Debug().Err(err).Str("server_id", requestedID).Msg("Failed to fetch server by ID")
-			}
-		}
-	}
-
-	if selectedServer == nil {
-		if len(opts.ServerIDs) > 0 {
+		requested := requestedServer(ctx, client.Speedtest, candidates, opts.ServerIDs)
+		if requested == nil {
 			return nil, &speedtestNetError{
 				ServerID: requestedID,
 				Phase:    phaseSelection,
 				Reason:   failuref("requested server(s) %v not found in public list or by direct lookup", opts.ServerIDs),
 			}
 		}
-		selectedServer = selectNearestServer(serverList)
-		if selectedServer == nil {
-			return nil, &speedtestNetError{Phase: phaseSelection, Reason: failuref("no speedtest servers available")}
+		candidates = st.Servers{requested}
+	}
+	if len(candidates) == 0 {
+		return nil, &speedtestNetError{Phase: phaseSelection, Reason: failuref("no speedtest servers available")}
+	}
+	r.fillFromRetainedServers(ctx, candidates)
+	return candidates, nil
+}
+
+func rejectFailedProbes(next http.RoundTripper) http.RoundTripper {
+	probes := &measurementTransport{next: next}
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == speedtestNetHost {
+			return next.RoundTrip(req)
+		}
+		return probes.RoundTrip(req)
+	})
+}
+
+func requestedServer(ctx context.Context, client *st.Speedtest, listed st.Servers, ids []string) *st.Server {
+	for _, server := range listed {
+		if slices.Contains(ids, server.ID) {
+			return server
 		}
 	}
-
-	// The by-ID lookup at Speedtest.net returns no host, so fill it from the retained catalogue.
-	if retained, ok := r.retainedServer(ctx, selectedServer.ID); ok {
-		selectedServer.Host = cmp.Or(selectedServer.Host, retained.Host)
-		selectedServer.Name = cmp.Or(selectedServer.Name, retained.Name)
-		selectedServer.Country = cmp.Or(selectedServer.Country, retained.Country)
+	for _, id := range ids {
+		server, err := client.FetchServerByIDContext(ctx, id)
+		if err == nil && server != nil {
+			log.Info().
+				Str("server_id", id).
+				Str("server_name", server.Name).
+				Msg("Server not in public list, fetched directly by ID")
+			return server
+		}
+		log.Debug().Err(err).Str("server_id", id).Msg("Failed to fetch server by ID")
 	}
-	return selectedServer, nil
+	return nil
 }
 
 func fetchSpeedtestNetServers(ctx context.Context, client *st.Speedtest) (st.Servers, error) {
 	return client.FetchServerListContext(ctx)
 }
 
-func selectNearestServer(servers []*st.Server) *st.Server {
+func selectNearestServer(candidates st.Servers) *st.Server {
+	servers := candidates.Filter(func(server *st.Server) bool { return server.Latency > 0 })
+	if len(servers) == 0 {
+		servers = slices.Clone(candidates)
+	}
 	if len(servers) == 0 {
 		return nil
 	}
@@ -220,7 +286,7 @@ func selectNearestServer(servers []*st.Server) *st.Server {
 		if server.Distance > servers[0].Distance+serverDistanceTieKm {
 			break
 		}
-		if server.Latency > 0 && (best.Latency <= 0 || server.Latency < best.Latency) {
+		if server.Latency > 0 && server.Latency < best.Latency {
 			best = server
 		}
 	}
@@ -691,19 +757,23 @@ func (r *SpeedtestNetRunner) loadRetainedServers(ctx context.Context, origin *Se
 	return servers, nil
 }
 
-// retainedServer finds one retained server by ID.
-func (r *SpeedtestNetRunner) retainedServer(ctx context.Context, id string) (database.SpeedtestServer, bool) {
-	servers, err := r.catalogueStore.ListSpeedtestServers(ctx)
+// fillFromRetainedServers adds missing identity details. The by-ID lookup at Speedtest.net returns no host.
+func (r *SpeedtestNetRunner) fillFromRetainedServers(ctx context.Context, servers st.Servers) {
+	retained, err := r.catalogueStore.ListSpeedtestServers(ctx)
 	if err != nil {
-		log.Debug().Err(err).Str("server_id", id).Msg("Could not read retained speedtest servers")
-		return database.SpeedtestServer{}, false
+		log.Debug().Err(err).Msg("Could not read retained speedtest servers")
+		return
 	}
-	// ponytail: linear scan over the retained pool, a store lookup if it grows past a few thousand rows
-	i := slices.IndexFunc(servers, func(server database.SpeedtestServer) bool { return server.ID == id })
-	if i < 0 {
-		return database.SpeedtestServer{}, false
+	for _, server := range servers {
+		// ponytail: linear scan over the retained pool, a store lookup if it grows past a few thousand rows
+		i := slices.IndexFunc(retained, func(stored database.SpeedtestServer) bool { return stored.ID == server.ID })
+		if i < 0 {
+			continue
+		}
+		server.Host = cmp.Or(server.Host, retained[i].Host)
+		server.Name = cmp.Or(server.Name, retained[i].Name)
+		server.Country = cmp.Or(server.Country, retained[i].Country)
 	}
-	return servers[i], true
 }
 
 // loadUserLocation returns the last durably detected local origin.

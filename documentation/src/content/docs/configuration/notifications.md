@@ -118,7 +118,11 @@ Notes on some events:
 
 - Speed Test Failed: Netronome sends this event once for each failed test with any of the three providers. This applies to scheduled tests. It also applies to tests that you start in the web interface or through the application programming interface (API).
 
-  For Speedtest.net, the message names the speed test server and the part of the test that failed, for example the upload test. The message gives a short reason, for example `HTTP 500 Internal Server Error`. The Netronome log shows the full error.
+  For Speedtest.net, `Server` names the first speed test server. If [both attempts fail](/configuration/speed-tests/#failed-tests), the same message names the second server under `Retry Server`.
+
+  If the second attempt succeeds, Netronome sends no Speed Test Failed event. The first failure still affects [automatic server selection](/configuration/speed-tests/#server-selection-after-a-failure).
+
+  After each server name, `Phase` tells you which part of the test failed, for example `upload`. The next `Reason` gives a short explanation, for example `HTTP 500 Internal Server Error`. The Netronome log shows the full error.
 
   Netronome reads the notification rules from its database. If the database is unavailable when a test fails, Netronome cannot send the notification. Netronome logs the error and does not send the notification later.
 

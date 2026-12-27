@@ -82,8 +82,7 @@ type LibrespeedPublicServer struct {
 }
 
 type LibrespeedRunner struct {
-	config           config.LibrespeedConfig
-	progressCallback func(types.SpeedUpdate)
+	config config.LibrespeedConfig
 
 	// Public server cache
 	publicServerCache []LibrespeedPublicServer
@@ -97,12 +96,10 @@ func NewLibrespeedRunner(cfg config.LibrespeedConfig) *LibrespeedRunner {
 	}
 }
 
-func (r *LibrespeedRunner) SetProgressCallback(callback func(types.SpeedUpdate)) {
-	r.progressCallback = callback
-}
-
 // RunTest executes librespeed-cli and returns the requested stable ID and reported server URL when available.
-func (r *LibrespeedRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
+func (r *LibrespeedRunner) RunTest(
+	ctx context.Context, opts *types.TestOptions, report func(types.SpeedUpdate),
+) (*Result, error) {
 	log.Debug().Bool("isPublicServer", opts.IsPublicServer).Msg("starting librespeed test")
 
 	// Check if librespeed-cli is installed first
@@ -148,17 +145,13 @@ func (r *LibrespeedRunner) RunTest(ctx context.Context, opts *types.TestOptions)
 	result := resultFromLibrespeed(librespeedResult, serverID)
 
 	// Final completion update
-	if r.progressCallback != nil {
-		r.progressCallback(types.SpeedUpdate{
-			Type:        "complete",
-			ServerName:  result.Server,
-			Speed:       result.DownloadSpeed,
-			Progress:    100,
-			IsComplete:  true,
-			IsScheduled: opts.IsScheduled,
-			TestType:    "librespeed",
-		})
-	}
+	report(types.SpeedUpdate{
+		Type:       "complete",
+		ServerName: result.Server,
+		Speed:      result.DownloadSpeed,
+		Progress:   100,
+		TestType:   "librespeed",
+	})
 
 	return result, nil
 }

@@ -4,7 +4,9 @@
 package server
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
@@ -20,26 +22,39 @@ import (
 )
 
 func (s *Server) handleSpeedTest(c *gin.Context) {
-	var opts types.TestOptions
-	if err := c.ShouldBindJSON(&opts); err != nil {
+	var request struct {
+		types.TestOptions
+
+		RunID string `json:"runId"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
 		c.Status(http.StatusBadRequest)
 		_ = c.Error(fmt.Errorf("invalid request body: %w", err))
 		return
 	}
-
-	// Reset lastUpdate before starting new test
-	s.mu.Lock()
-	s.lastUpdate = &types.SpeedUpdate{}
-	s.mu.Unlock()
-
-	timeout := time.Duration(s.config.SpeedTest.Timeout) * time.Second
-	if opts.UseLibrespeed {
-		timeout = time.Duration(s.config.SpeedTest.Librespeed.Timeout) * time.Second
+	opts := request.TestOptions
+	opts.RunID = cmp.Or(request.RunID, rand.Text())
+	owner := namedRun
+	if request.RunID == "" {
+		owner = unnamedRun
 	}
+	if !s.speedTestRuns.reserve(opts.RunID, owner) {
+		c.Status(http.StatusConflict)
+		_ = c.Error(fmt.Errorf("speed test run %q is still in progress", opts.RunID))
+		return
+	}
+	defer s.speedTestRuns.release(opts.RunID)
 
-	// Use configured timeout
-	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
-	defer cancel()
+	ctx := c.Request.Context()
+	if !opts.UsesSpeedtestNet() {
+		timeout := time.Duration(s.config.SpeedTest.Timeout) * time.Second
+		if opts.UseLibrespeed {
+			timeout = time.Duration(s.config.SpeedTest.Librespeed.Timeout) * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	result, err := s.speedtest.RunTest(ctx, &opts)
 	if err != nil {
@@ -47,11 +62,6 @@ func (s *Server) handleSpeedTest(c *gin.Context) {
 		_ = c.Error(fmt.Errorf("failed to run speed test: %w", err))
 		return
 	}
-
-	// Ensure final update is set
-	s.mu.Lock()
-	s.lastUpdate.IsComplete = true
-	s.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
@@ -196,14 +206,7 @@ func parseServerListOptions(global, latitude, longitude, refresh string) (speedt
 }
 
 func (s *Server) handleSpeedTestStatus(c *gin.Context) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	log.Trace().
-		Interface("lastUpdate", s.lastUpdate).
-		Msg("Sending status update")
-
-	c.JSON(http.StatusOK, s.lastUpdate)
+	c.JSON(http.StatusOK, s.speedTestRuns.status(c.Query("runId")))
 }
 
 func (s *Server) handleGetSchedules(c *gin.Context) {

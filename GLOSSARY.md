@@ -44,6 +44,10 @@ servers. A source that was never fetched is fetched on its first read.
 successful discovery write. They remain available across source changes and
 instance restarts.
 
+**Server exclusion** — a temporary limit on automatic selection after a
+Speedtest.net server fails a test. The instance keeps the exclusion in memory
+for up to 24 hours. The server stays in the server catalogue.
+
 **Source** — the origin used for Speedtest.net discovery: `local` uses the
 instance's detected location, `global` queries known regions, and `coordinates`
 uses an explicit latitude and longitude. Each source has its own last-updated

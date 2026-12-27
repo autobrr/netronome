@@ -9,6 +9,12 @@ export const speedtestServersNetworkOnlyRoute = {
   handler: "NetworkOnly" as const,
 };
 
+/** Keeps speed test status off PWA runtime caches, so a slow poll cannot return old progress. */
+export const speedtestStatusNetworkOnlyRoute = {
+  urlPattern: /\/api\/speedtest\/status(?:\?|$)/,
+  handler: "NetworkOnly" as const,
+};
+
 /** Keeps exports off PWA runtime caches, so a large file streams to disk and is not stored twice. */
 export const exportNetworkOnlyRoute = {
   urlPattern: /\/api\/export\//,

@@ -644,15 +644,13 @@ func TestGlobalServersReportsPartialFailureAndRetainsSuccessfulResults(t *testin
 	assert.Equal(t, 2, status.TotalRegions)
 }
 
-func TestRetainedServerFindsByID(t *testing.T) {
+func TestRetainedServersFillMissingDetails(t *testing.T) {
 	runner := NewSpeedtestNetRunner(config.SpeedTestConfig{}, &memoryServerCatalogueStore{})
 	require.NoError(t, runner.updateServerCatalogue(t.Context(), []ServerResponse{{ID: "42", Host: "host:8080", Name: "Tokyo"}}, nil, sourceKeyGlobal, runner.nextCatalogueObservation(), 0, 0))
 
-	server, ok := runner.retainedServer(t.Context(), "42")
-	require.True(t, ok)
-	assert.Equal(t, "host:8080", server.Host)
-	_, ok = runner.retainedServer(t.Context(), "43")
-	assert.False(t, ok)
+	servers := st.Servers{{ID: "43"}, {ID: "42", Name: "Shibuya"}}
+	runner.fillFromRetainedServers(t.Context(), servers)
+	assert.Equal(t, st.Servers{{ID: "43"}, {ID: "42", Name: "Shibuya", Host: "host:8080"}}, servers)
 }
 
 func TestGlobalServersUsesStoredLocationWhenLocalRefreshFails(t *testing.T) {
@@ -931,7 +929,7 @@ func TestRunTestGivesOverlappingTestsSeparateClients(t *testing.T) {
 	defer close(release)
 	for range 2 {
 		wg.Go(func() {
-			_, err := runner.RunTest(t.Context(), &types.TestOptions{})
+			_, err := runner.RunTest(t.Context(), &types.TestOptions{}, silentProgress())
 			assert.Error(t, err)
 		})
 	}
@@ -1009,6 +1007,31 @@ func TestSelectNearestServer(t *testing.T) {
 				server("closest", 20, st.PingTimeout),
 			},
 			want: "closest",
+		},
+		{
+			name: "a server that missed its ping loses to a farther one",
+			servers: []*st.Server{
+				server("unreachable", 1, st.PingTimeout),
+				server("reachable", 500, 90*time.Millisecond),
+			},
+			want: "reachable",
+		},
+		{
+			name: "the tie distance starts at the nearest server that responded",
+			servers: []*st.Server{
+				server("unreachable", 0, st.PingTimeout),
+				server("responding", 4, 30*time.Millisecond),
+				server("tied", 8, 10*time.Millisecond),
+			},
+			want: "tied",
+		},
+		{
+			name: "equal distance and latency keeps the listed order",
+			servers: []*st.Server{
+				server("first", 4, 30*time.Millisecond),
+				server("second", 4, 30*time.Millisecond),
+			},
+			want: "first",
 		},
 	}
 

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/rs/zerolog/log"
 
@@ -25,7 +26,6 @@ type Service interface {
 	// GetSpeedtestServerCatalogueStatus reports whether the selected Speedtest.net source is stored.
 	GetSpeedtestServerCatalogueStatus(ctx context.Context, options ServerListOptions) (ServerCatalogueStatus, error)
 	GetLibrespeedServers() ([]ServerResponse, error)
-	RunLibrespeedTest(ctx context.Context, opts *types.TestOptions) (*Result, error)
 	RunTraceroute(ctx context.Context, host string) (*TracerouteResult, error)
 	SetBroadcastUpdate(broadcastUpdate func(types.SpeedUpdate))
 	SetBroadcastTracerouteUpdate(broadcastUpdate func(types.TracerouteUpdate))
@@ -37,7 +37,7 @@ type service struct {
 	config                    config.SpeedTestConfig
 	fullConfig                *config.Config
 	notifier                  *notifications.Notifier
-	broadcastUpdate           func(types.SpeedUpdate)
+	broadcastUpdate           atomic.Pointer[func(types.SpeedUpdate)]
 	broadcastTracerouteUpdate func(types.TracerouteUpdate)
 
 	// New architecture components
@@ -69,7 +69,13 @@ func New(db database.Service, cfg config.SpeedTestConfig, notifier *notification
 }
 
 func (s *service) SetBroadcastUpdate(broadcastUpdate func(types.SpeedUpdate)) {
-	s.broadcastUpdate = broadcastUpdate
+	s.broadcastUpdate.Store(&broadcastUpdate)
+}
+
+func (s *service) sendUpdate(update types.SpeedUpdate) {
+	if broadcast := s.broadcastUpdate.Load(); broadcast != nil && *broadcast != nil {
+		(*broadcast)(update)
+	}
 }
 
 func (s *service) SetBroadcastTracerouteUpdate(broadcastUpdate func(types.TracerouteUpdate)) {
@@ -84,9 +90,8 @@ func (s *service) GetLibrespeedServers() ([]ServerResponse, error) {
 	return s.librespeedRunner.GetServers()
 }
 
-func (s *service) RunLibrespeedTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
-	s.librespeedRunner.SetProgressCallback(s.broadcastUpdate)
-	result, err := s.librespeedRunner.RunTest(ctx, opts)
+func (s *service) runLibrespeedTest(ctx context.Context, opts *types.TestOptions, progress *runProgress) (*Result, error) {
+	result, err := s.librespeedRunner.RunTest(ctx, opts, progress.report)
 	if err != nil {
 		return nil, err
 	}
@@ -99,16 +104,17 @@ func (s *service) RunLibrespeedTest(ctx context.Context, opts *types.TestOptions
 	return result, nil
 }
 
-func (s *service) RunIperfTest(ctx context.Context, opts *types.TestOptions) (*types.SpeedTestResult, error) {
-	s.iperfRunner.SetProgressCallback(s.broadcastUpdate)
-	return s.iperfRunner.runSingleIperfTest(ctx, opts)
-}
-
 // RunTest runs a speed test and saves the result. If the test fails, it sends
-// the failed speed test notification.
+// the failed speed test notification, unless the caller cancelled a Speedtest.net test.
 func (s *service) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
-	result, err := s.runTest(ctx, opts)
-	if err != nil {
+	progress := startRunProgress(opts, s.sendUpdate)
+	result, err := s.runTest(ctx, opts, progress)
+	if err == nil {
+		progress.complete()
+		return result, nil
+	}
+	progress.fail()
+	if !errors.Is(err, errRunCancelled) {
 		s.notifyFailure(opts, err)
 	}
 	return result, err
@@ -132,10 +138,15 @@ func (s *service) notifyFailure(opts *types.TestOptions, err error) {
 	} else if opts.UseLibrespeed {
 		failed.Provider = "librespeed"
 	}
-	if failure, ok := errors.AsType[*speedtestNetError](err); ok {
-		failed.ServerName = cmp.Or(failure.server(), failed.ServerName)
-		failed.FailedPhase = string(failure.Phase)
-		failed.FailureReason = alertReason(failure.Reason)
+	for _, failure := range speedtestNetFailures(err) {
+		failed.Failures = append(failed.Failures, notifications.SpeedTestFailure{
+			ServerName: failure.server(),
+			Phase:      string(failure.Phase),
+			Reason:     alertReason(failure.Reason),
+		})
+	}
+	if len(failed.Failures) > 0 {
+		failed.ServerName = cmp.Or(failed.Failures[0].ServerName, failed.ServerName)
 	}
 
 	if err := s.notifier.SendSpeedTestNotification(failed); err != nil {
@@ -143,7 +154,7 @@ func (s *service) notifyFailure(opts *types.TestOptions, err error) {
 	}
 }
 
-func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
+func (s *service) runTest(ctx context.Context, opts *types.TestOptions, progress *runProgress) (*Result, error) {
 	log.Debug().
 		Bool("isScheduled", opts.IsScheduled).
 		Bool("useIperf", opts.UseIperf).
@@ -154,10 +165,10 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 
 	if opts.UseLibrespeed {
 		log.Info().Msg("Using librespeed runner (handles ping natively)")
-		return s.RunLibrespeedTest(ctx, opts)
+		return s.runLibrespeedTest(ctx, opts, progress)
 	}
 
-	if opts.UseIperf && opts.ServerHost != "" {
+	if !opts.UsesSpeedtestNet() {
 		log.Info().Str("server_host", opts.ServerHost).Msg("Using iperf3 runner")
 
 		// Only iperf3 needs a separate ping test since it doesn't handle ping natively
@@ -172,14 +183,10 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 				Float64("packet_loss", pingResult.PacketLoss).
 				Str("server_host", opts.ServerHost).
 				Msg("Ping test completed successfully")
-
-			// Pass ping results to iperf runner
-			s.iperfRunner.SetPingResult(pingResult)
 		}
 
 		// Use the new iperf runner
-		s.iperfRunner.SetProgressCallback(s.broadcastUpdate)
-		result, err := s.iperfRunner.RunTest(ctx, opts)
+		result, err := s.iperfRunner.RunTest(ctx, opts, pingResult, progress.report)
 		if err != nil {
 			return nil, fmt.Errorf("iperf3 test failed: %w", err)
 		}
@@ -194,46 +201,39 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions) (*Result
 
 	// Default to speedtest.net runner
 	log.Info().Msg("Using speedtest.net runner (handles ping natively)")
-	s.speedtestNetRunner.SetProgressCallback(s.broadcastUpdate)
-	result, err := s.speedtestNetRunner.RunTest(ctx, opts)
+	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
+	defer cancel()
+	result, err := s.speedtestNetRunner.RunTest(ctx, opts, progress)
 	if err != nil {
 		return nil, fmt.Errorf("speedtest.net test failed: %w", err)
 	}
 
 	if err := s.resultHandler.SaveResult(ctx, result, "speedtest", opts); err != nil {
-		return nil, fmt.Errorf("speedtest.net test failed: %w", &speedtestNetError{
+		return nil, fmt.Errorf("speedtest.net test failed: %w", append(result.failedAttempts, &speedtestNetError{
 			ServerID:   result.ServerID,
 			ServerName: result.Server,
 			ServerHost: result.ServerHost,
 			Phase:      phaseStorage,
-			Reason:     &measurementError{summary: "the result was not saved", cause: err},
-		})
+			Reason:     runError(ctx, &measurementError{summary: "the result was not saved", cause: err}),
+		}))
 	}
-	s.broadcastSpeedtestNetCompletion(result, opts)
+	progress.report(speedtestNetCompletion(result, opts))
 
 	return result, nil
 }
 
-// broadcastSpeedtestNetCompletion sends the final update of a saved run. All runs share one status slot,
-// and the web interface ends an overlapping manual run on each complete update except type "download" (#395).
-func (s *service) broadcastSpeedtestNetCompletion(result *Result, opts *types.TestOptions) {
-	pingOnly := !opts.EnableDownload && !opts.EnableUpload
-	if s.broadcastUpdate == nil || opts.IsScheduled && pingOnly {
-		return
+func speedtestNetCompletion(result *Result, opts *types.TestOptions) types.SpeedUpdate {
+	speed := result.UploadSpeed
+	if !opts.EnableUpload {
+		speed = result.DownloadSpeed
 	}
-	update := types.SpeedUpdate{
-		Type:        "complete",
-		ServerName:  result.Server,
-		Speed:       result.UploadSpeed,
-		Progress:    100,
-		IsComplete:  true,
-		IsScheduled: opts.IsScheduled,
-		TestType:    "speedtest",
+	return types.SpeedUpdate{
+		Type:       "complete",
+		ServerName: result.Server,
+		Speed:      speed,
+		Progress:   100,
+		TestType:   "speedtest",
 	}
-	if opts.EnableDownload && !opts.EnableUpload {
-		update.Type, update.Speed = "download", result.DownloadSpeed
-	}
-	s.broadcastUpdate(update)
 }
 
 // GetServers returns selectable servers for a provider, applying discovery options to Speedtest.net.
