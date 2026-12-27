@@ -332,7 +332,7 @@ export default function Main({ isPublic = false }: MainProps) {
       const errorMessage =
         error instanceof Error ? error.message : "An unknown error occurred";
       setError(errorMessage);
-      showToast("Failed to start speed test", "error", {
+      showToast("Speed test failed", "error", {
         description: errorMessage,
       });
     }
