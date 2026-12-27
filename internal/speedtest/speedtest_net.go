@@ -110,7 +110,7 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
 		Msg("Starting speedtest.net test")
 
-	selectedServer, err := r.selectServer(ctx, opts)
+	selectedServer, err := r.discoverServer(ctx, opts)
 	if err != nil {
 		logSpeedtestNetFailure(err, opts)
 		return nil, err
@@ -146,32 +146,29 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 	return result, nil
 }
 
-func (r *SpeedtestNetRunner) selectServer(run context.Context, opts *types.TestOptions) (*st.Server, error) {
+func (r *SpeedtestNetRunner) discoverServer(run context.Context, opts *types.TestOptions) (*st.Server, error) {
 	ctx, cancel := context.WithTimeout(run, discoveryTimeout)
 	defer cancel()
 
-	server, err := r.discoverServer(ctx, opts)
+	server, err := r.selectServer(ctx, opts)
 	if stopped := runError(run, phaseError(ctx, discoveryTimeout, nil)); stopped != nil {
-		return nil, &speedtestNetError{ServerID: requestedServerID(opts), Phase: phaseDiscovery, Reason: stopped}
+		return nil, &speedtestNetError{Phase: phaseDiscovery, Reason: stopped}
 	}
 	return server, err
 }
 
-func requestedServerID(opts *types.TestOptions) string {
-	if len(opts.ServerIDs) == 0 {
-		return ""
+func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestOptions) (*st.Server, error) {
+	requestedID := ""
+	if len(opts.ServerIDs) > 0 {
+		requestedID = opts.ServerIDs[0]
 	}
-	return opts.ServerIDs[0]
-}
-
-func (r *SpeedtestNetRunner) discoverServer(ctx context.Context, opts *types.TestOptions) (*st.Server, error) {
 	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
 	defer client.transport.CloseIdleConnections()
 	client.http.Transport = cancelRequestsWith(ctx, client.http.Transport)
 
 	serverList, err := r.listServers(ctx, client.Speedtest)
 	if err != nil {
-		return nil, &speedtestNetError{ServerID: requestedServerID(opts), Phase: phaseDiscovery, Reason: err}
+		return nil, &speedtestNetError{ServerID: requestedID, Phase: phaseDiscovery, Reason: err}
 	}
 
 	var selectedServer *st.Server
@@ -203,7 +200,7 @@ func (r *SpeedtestNetRunner) discoverServer(ctx context.Context, opts *types.Tes
 	if selectedServer == nil {
 		if len(opts.ServerIDs) > 0 {
 			return nil, &speedtestNetError{
-				ServerID: requestedServerID(opts),
+				ServerID: requestedID,
 				Phase:    phaseSelection,
 				Reason:   failuref("requested server(s) %v not found in public list or by direct lookup", opts.ServerIDs),
 			}
