@@ -129,7 +129,7 @@ func TestAutomaticAPIRequestRetriesOnAnotherServer(t *testing.T) {
 func TestScheduleRunsTheNextSlotWhenEveryServerFails(t *testing.T) {
 	speedtest.WithRejectedUploads(t, true, func(t *testing.T, service speedtest.Service, db database.Service) {
 		_, runs := newStatusAPI(service, db)
-		const interval, tick = 5 * time.Minute, time.Minute
+		const interval, maxJitter, tick = 5 * time.Minute, 5 * time.Minute, time.Minute
 		slot := time.Now().UTC().Add(tick)
 		_, err := db.CreateSchedule(t.Context(), types.Schedule{
 			Interval: "5m", Enabled: true, NextRun: slot, Options: types.TestOptions{EnableDownload: true, EnableUpload: true},
@@ -137,6 +137,7 @@ func TestScheduleRunsTheNextSlotWhenEveryServerFails(t *testing.T) {
 		require.NoError(t, err)
 		slots := scheduler.New(db, service, nil, nil, nil)
 		slots.Start(t.Context())
+		defer slots.Stop()
 
 		for run := range 4 {
 			time.Sleep(time.Until(slot.Add(tick + time.Second)))
@@ -145,6 +146,7 @@ func TestScheduleRunsTheNextSlotWhenEveryServerFails(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, stored, 1)
 			require.GreaterOrEqual(t, stored[0].NextRun.Sub(slot), interval)
+			require.LessOrEqual(t, stored[0].NextRun.Sub(slot), interval+maxJitter)
 			slot = stored[0].NextRun
 		}
 		slots.Stop()
