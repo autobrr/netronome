@@ -261,6 +261,9 @@ func (n *Notifier) SendSpeedTestNotification(result *SpeedTestResult) error {
 	// Check for various conditions
 	if result.Failed {
 		message := fmt.Sprintf("[FAIL] Speed Test Failed - Provider: **%s** | Server: **%s**", result.Provider, result.ServerName)
+		if result.FailedPhase != "" {
+			message += fmt.Sprintf(" | Phase: **%s** | Reason: %s", result.FailedPhase, result.FailureReason)
+		}
 		return n.SendNotification(database.NotificationCategorySpeedtest, database.NotificationEventSpeedtestFailed, message, nil)
 	}
 
@@ -635,4 +638,7 @@ type SpeedTestResult struct {
 	Jitter     float64
 	ISP        string
 	Failed     bool
+
+	FailedPhase   string
+	FailureReason string
 }

@@ -7,7 +7,7 @@ GIT_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS=-X 'main.version=$(VERSION)' -X 'main.commit=$(GIT_COMMIT)' -X 'main.buildTime=$(BUILD_DATE)'
 
-.PHONY: all build clean run docker-build docker-run watch dev dev-expose lint themes-fetch themes-clean
+.PHONY: all build clean run docker-build docker-run watch dev dev-expose lint lint-imports themes-fetch themes-clean
 
 # Private repo holding the premium theme CSS. Absent in forks and source builds,
 # which ship the default theme only.
@@ -104,6 +104,10 @@ watch:
 		fi; \
 	fi
 
-lint:
+lint-imports:
+	@echo "Checking restricted Go imports..."
+	golangci-lint run --enable-only=depguard --timeout=5m
+
+lint: lint-imports
 	@echo "Linting changed Go code..."
 	golangci-lint run --new-from-merge-base=develop --timeout=5m

@@ -17,6 +17,7 @@ linters:
   enable:
     - containedctx
     - copyloopvar
+    - depguard
     - errname
     - errorlint
     - exhaustive
@@ -39,6 +40,15 @@ linters:
     - modernize
 
   settings:
+    depguard:
+      rules:
+        speedtest-go:
+          files:
+            - "!**/internal/speedtest/speedtest_net*.go"
+          deny:
+            - pkg: github.com/showwin/speedtest-go
+              desc: Run Speedtest.net tests through SpeedtestNetRunner, which rejects invalid measurements.
+
     exhaustive:
       default-signifies-exhaustive: false
 

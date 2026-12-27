@@ -15,7 +15,16 @@ You select the provider and the server in the web interface. The keys on this pa
 
 ## Speedtest.net
 
-- `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test. For a test that you start in the web interface, it is also the time limit for a full iperf3 test.
+- `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test.
+
+  If the download test or the upload test reaches the limit, the full Speedtest.net test fails. Each test measures the data transfer for up to 15 seconds.
+
+  Before Netronome measures the upload speed, it sends test requests to select the upload size. The upload time limit includes the time for these requests. On a connection with low speed or high latency, they can take about 8 seconds.
+
+  If you set the limit below 25 seconds, the test can fail even when the connection works correctly.
+
+  If you start an iperf3 test in the web interface, Netronome applies this limit to the full iperf3 test.
+
 - `speedtest.connections` (default `0`): The maximum number of parallel connections for the download test and the upload test.
 
 Each key also has an environment variable. See [Environment variables](/reference/environment-variables/).
@@ -33,9 +42,7 @@ timeout = 30
 connections = 32
 ```
 
-:::caution
-Do not set a high `connections` value on a slow upload link. The upload test starts all connections at the same time. On a 10 Mbit/s upload link, 32 connections give an upload result of 0 Mbit/s.
-:::
+Netronome adjusts the size of each upload request to the upload speed and the number of connections.
 
 ### Servers
 
@@ -43,7 +50,21 @@ The server list shows the Speedtest.net servers, nearest first. Netronome keeps 
 
 To use a server that is not in the list, type its ID in the Server ID field and add it. Netronome then asks Speedtest.net for the server with that ID.
 
-Some servers redirect their HTTP address to HTTPS. Before the test starts, Netronome follows the redirects and uses the final address for the full test.
+Some servers redirect HTTP requests to HTTPS. Before the test starts, Netronome follows redirects to find the initial address for the test.
+
+Netronome uses the selected Speedtest.net server ID for the full test. The server can redirect individual requests to other addresses. Netronome saves the result under the selected ID.
+
+### Failed tests
+
+For Speedtest.net, the ping test and each download or upload test that you enable must succeed.
+
+Netronome excludes HTTP error responses from the data transfer and latency measurements.
+
+If any part of the test fails, Netronome saves no result for that test. The history and the charts omit the failed test. Each chart draws a line between the results before and after the failed test. Earlier results stay in the history.
+
+On a slow connection, Netronome can still save a result, for example 0.1 Mbit/s.
+
+To get an alert, [add a rule](/configuration/notifications/) for the Speed Test Failed event.
 
 ## iperf3
 

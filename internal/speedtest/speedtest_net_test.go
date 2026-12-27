@@ -903,7 +903,7 @@ func TestResolveServerURL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := &st.Server{URL: tt.url}
-			resolveServerURL(t.Context(), server)
+			resolveServerURL(t.Context(), http.DefaultClient, server)
 			assert.Equal(t, tt.want, server.URL)
 		})
 	}

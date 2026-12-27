@@ -101,8 +101,6 @@ For the test types, see [Speed tests](/configuration/speed-tests/).
 | `timeout` | integer | `30` | The time limit in seconds for a speed test. See [Speed tests](/configuration/speed-tests/#speedtestnet). |
 | `connections` | integer | `0` | The maximum number of Speedtest.net connections. `0` keeps the library default. See [Speed tests](/configuration/speed-tests/#speedtestnet). |
 
-Before you set a high `connections` value, read the caution in [Speed tests](/configuration/speed-tests/#speedtestnet).
-
 ### [speedtest.iperf]
 
 | Key | Type | Default | Description |

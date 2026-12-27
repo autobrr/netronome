@@ -59,15 +59,19 @@ type serverCatalogueStore interface {
 
 // SpeedtestNetRunner executes Speedtest.net tests, coalesces discovery, and persistently retains servers.
 type SpeedtestNetRunner struct {
-	baseClient       *st.Speedtest
-	listServers      func(context.Context, *st.Speedtest) (st.Servers, error)
-	config           config.SpeedTestConfig
-	progressCallback func(types.SpeedUpdate)
-	catalogueStore   serverCatalogueStore
-	serverFetches    singleflight.Group
-	lastObservation  atomic.Int64
-	fetchServers     serverFetcher
-	globalLocations  map[string]ServerLocation
+	listServers        func(context.Context, *st.Speedtest) (st.Servers, error)
+	configureTransport func(*http.Transport)
+	config             config.SpeedTestConfig
+	progressCallback   func(types.SpeedUpdate)
+	catalogueStore     serverCatalogueStore
+	serverFetches      singleflight.Group
+	lastObservation    atomic.Int64
+	fetchServers       serverFetcher
+	globalLocations    map[string]ServerLocation
+}
+
+func init() {
+	detachSpeedtestLibraryFromDefaultClient()
 }
 
 type serverFetcher func(context.Context, *ServerLocation) ([]ServerResponse, *ServerLocation, error)
@@ -75,7 +79,6 @@ type serverFetcher func(context.Context, *ServerLocation) ([]ServerResponse, *Se
 // NewSpeedtestNetRunner creates a runner whose server catalogue is backed by store.
 func NewSpeedtestNetRunner(cfg config.SpeedTestConfig, store serverCatalogueStore) *SpeedtestNetRunner {
 	runner := &SpeedtestNetRunner{
-		baseClient:      st.New(),
 		listServers:     fetchSpeedtestNetServers,
 		config:          cfg,
 		catalogueStore:  store,
@@ -96,30 +99,67 @@ func (r *SpeedtestNetRunner) SetProgressCallback(callback func(types.SpeedUpdate
 
 // RunTest executes a Speedtest.net test against a requested server or the nearest available server.
 // Requested IDs omitted from the public list are looked up directly before the test is rejected.
+// The result holds only validated measurements: if one enabled phase fails, the whole run fails.
 func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
-	client := r.newClient()
-
 	log.Debug().
 		Bool("isScheduled", opts.IsScheduled).
 		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
 		Msg("Starting speedtest.net test")
 
-	serverList, err := r.listServers(ctx, client)
+	selectedServer, err := r.selectServer(ctx, opts)
 	if err != nil {
-		log.Error().Err(err).Msg("Failed to fetch servers")
-		return nil, fmt.Errorf("failed to fetch servers: %w", err)
+		logSpeedtestNetFailure(err, opts)
+		return nil, err
+	}
+
+	log.Info().
+		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
+		Str("server_name", selectedServer.Name).
+		Str("server_host", selectedServer.Host).
+		Str("server_country", selectedServer.Country).
+		Str("provider", selectedServer.Sponsor).
+		Bool("enable_download", opts.EnableDownload).
+		Bool("enable_upload", opts.EnableUpload).
+		Msg("Starting speedtest.net test")
+
+	measurement, err := r.newAttempt(selectedServer, opts.IsScheduled).run(ctx, opts)
+	if err != nil {
+		logSpeedtestNetFailure(err, opts)
+		return nil, err
+	}
+
+	result := measurement.result()
+	log.Info().
+		Str("server", selectedServer.Name).
+		Str("server_host", selectedServer.Host).
+		Str("server_country", selectedServer.Country).
+		Str("provider", selectedServer.Sponsor).
+		Str("server_url", measurement.server.URL).
+		Str("latency", result.Latency).
+		Float64("download_mbps", result.DownloadSpeed).
+		Float64("upload_mbps", result.UploadSpeed).
+		Msg("Speedtest.net test complete")
+	return result, nil
+}
+
+func (r *SpeedtestNetRunner) selectServer(ctx context.Context, opts *types.TestOptions) (*st.Server, error) {
+	requestedID := ""
+	if len(opts.ServerIDs) > 0 {
+		requestedID = opts.ServerIDs[0]
+	}
+	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
+	defer client.transport.CloseIdleConnections()
+
+	serverList, err := r.listServers(ctx, client.Speedtest)
+	if err != nil {
+		return nil, &speedtestNetError{ServerID: requestedID, Phase: phaseDiscovery, Reason: err}
 	}
 
 	var selectedServer *st.Server
 	if len(opts.ServerIDs) > 0 {
 		for _, server := range serverList {
-			for _, requestedID := range opts.ServerIDs {
-				if server.ID == requestedID {
-					selectedServer = server
-					break
-				}
-			}
-			if selectedServer != nil {
+			if slices.Contains(opts.ServerIDs, server.ID) {
+				selectedServer = server
 				break
 			}
 		}
@@ -143,11 +183,15 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 
 	if selectedServer == nil {
 		if len(opts.ServerIDs) > 0 {
-			return nil, fmt.Errorf("requested server(s) %v not found in public list or by direct lookup", opts.ServerIDs)
+			return nil, &speedtestNetError{
+				ServerID: requestedID,
+				Phase:    phaseSelection,
+				Reason:   failuref("requested server(s) %v not found in public list or by direct lookup", opts.ServerIDs),
+			}
 		}
 		selectedServer = selectNearestServer(serverList)
 		if selectedServer == nil {
-			return nil, errors.New("no speedtest servers available")
+			return nil, &speedtestNetError{Phase: phaseSelection, Reason: failuref("no speedtest servers available")}
 		}
 	}
 
@@ -157,207 +201,7 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 		selectedServer.Name = cmp.Or(selectedServer.Name, retained.Name)
 		selectedServer.Country = cmp.Or(selectedServer.Country, retained.Country)
 	}
-
-	log.Info().
-		Str("server_ids", fmt.Sprintf("%v", opts.ServerIDs)).
-		Str("server_name", selectedServer.Name).
-		Str("server_host", selectedServer.Host).
-		Str("server_country", selectedServer.Country).
-		Str("provider", selectedServer.Sponsor).
-		Bool("enable_download", opts.EnableDownload).
-		Bool("enable_upload", opts.EnableUpload).
-		Msg("Starting speedtest.net test")
-
-	result := &Result{
-		Timestamp:  time.Now(),
-		Server:     selectedServer.Sponsor, // Use provider/sponsor instead of city name
-		ServerID:   selectedServer.ID,
-		ServerHost: selectedServer.Host,
-		ServerCity: selectedServer.Name,
-	}
-
-	resolveServerURL(ctx, selectedServer)
-
-	if err := selectedServer.PingTest(func(latency time.Duration) {
-		if r.progressCallback != nil {
-			r.progressCallback(types.SpeedUpdate{
-				Type:        "ping",
-				ServerName:  selectedServer.Sponsor, // Use provider/sponsor instead of city name
-				Latency:     latency.String(),
-				Progress:    100,
-				IsComplete:  false,
-				IsScheduled: opts.IsScheduled,
-				TestType:    "speedtest",
-			})
-		}
-	}); err != nil {
-		result.Error = fmt.Sprintf("ping test failed: %v", err)
-		return result, err
-	}
-	result.Latency = selectedServer.Latency.String()
-
-	if r.progressCallback != nil {
-		r.progressCallback(types.SpeedUpdate{
-			Type:        "ping",
-			ServerName:  selectedServer.Sponsor, // Use provider/sponsor instead of city name
-			Latency:     selectedServer.Latency.String(),
-			Progress:    100,
-			IsComplete:  false,
-			IsScheduled: opts.IsScheduled,
-			TestType:    "speedtest",
-		})
-	}
-
-	if opts.EnableDownload {
-		var downloadStartTime time.Time
-		var progress float64
-		var lastUpdate atomic.Int64
-
-		selectedServer.Context.SetCallbackDownload(func(speed st.ByteRate) {
-			if downloadStartTime.IsZero() {
-				downloadStartTime = time.Now()
-			}
-
-			now := time.Now().Unix()
-			lastUpdateTime := lastUpdate.Load()
-
-			if now-lastUpdateTime >= 1 {
-				elapsed := time.Since(downloadStartTime).Seconds()
-				progress = math.Min(100, (elapsed/10.0)*100)
-
-				if progress > 0 && r.progressCallback != nil {
-					r.progressCallback(types.SpeedUpdate{
-						Type:        "download",
-						ServerName:  selectedServer.Sponsor, // Use provider/sponsor instead of city name
-						Speed:       speed.Mbps(),
-						Progress:    progress,
-						IsComplete:  progress >= 100,
-						IsScheduled: opts.IsScheduled,
-						TestType:    "speedtest",
-					})
-					lastUpdate.Store(now)
-				}
-			}
-		})
-
-		timeout := time.Duration(r.config.Timeout) * time.Second
-		ctxTimeout, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-
-		if err := selectedServer.DownloadTestContext(ctxTimeout); err != nil {
-			if ctxTimeout.Err() == context.DeadlineExceeded {
-				return nil, fmt.Errorf("download test timed out after %d seconds", r.config.Timeout)
-			}
-			return nil, fmt.Errorf("download test failed: %w", err)
-		}
-
-		result.DownloadSpeed = selectedServer.DLSpeed.Mbps()
-
-		if r.progressCallback != nil {
-			r.progressCallback(types.SpeedUpdate{
-				Type:        "download",
-				ServerName:  selectedServer.Sponsor, // Use provider/sponsor instead of city name
-				Speed:       result.DownloadSpeed,
-				Progress:    100,
-				IsComplete:  true,
-				IsScheduled: opts.IsScheduled,
-				TestType:    "speedtest",
-			})
-		}
-	}
-
-	if opts.EnableUpload {
-		var uploadStartTime time.Time
-		var progress float64
-		var lastUpdate atomic.Int64
-
-		selectedServer.Context.SetCallbackUpload(func(speed st.ByteRate) {
-			if uploadStartTime.IsZero() {
-				uploadStartTime = time.Now()
-			}
-
-			now := time.Now().Unix()
-			lastUpdateTime := lastUpdate.Load()
-
-			if now-lastUpdateTime >= 1 {
-				elapsed := time.Since(uploadStartTime).Seconds()
-				progress = math.Min(100, (elapsed/10.0)*100)
-
-				if progress > 0 && r.progressCallback != nil {
-					r.progressCallback(types.SpeedUpdate{
-						Type:        "upload",
-						ServerName:  selectedServer.Sponsor, // Use provider/sponsor instead of city name
-						Speed:       speed.Mbps(),
-						Progress:    progress,
-						IsComplete:  progress >= 100,
-						IsScheduled: opts.IsScheduled,
-						TestType:    "speedtest",
-					})
-					lastUpdate.Store(now)
-				}
-			}
-		})
-
-		timeout := time.Duration(r.config.Timeout) * time.Second
-		uploadCtx, uploadCancel := context.WithTimeout(context.Background(), timeout)
-		defer uploadCancel()
-
-		if err := selectedServer.UploadTestContext(uploadCtx); err != nil {
-			if uploadCtx.Err() == context.DeadlineExceeded {
-				return nil, fmt.Errorf("upload test timed out after %d seconds", r.config.Timeout)
-			}
-			return nil, fmt.Errorf("upload test failed: %w", err)
-		}
-
-		result.UploadSpeed = selectedServer.ULSpeed.Mbps()
-
-		if r.progressCallback != nil {
-			r.progressCallback(types.SpeedUpdate{
-				Type:        "upload",
-				ServerName:  selectedServer.Sponsor, // Use provider/sponsor instead of city name
-				Speed:       result.UploadSpeed,
-				Progress:    100,
-				IsComplete:  true,
-				IsScheduled: opts.IsScheduled,
-				TestType:    "speedtest",
-			})
-		}
-
-		if r.progressCallback != nil {
-			r.progressCallback(types.SpeedUpdate{
-				Type:        "complete",
-				ServerName:  selectedServer.Sponsor, // Use provider/sponsor instead of city name
-				Speed:       result.UploadSpeed,
-				Progress:    100,
-				IsComplete:  true,
-				IsScheduled: opts.IsScheduled,
-				TestType:    "speedtest",
-			})
-		}
-	}
-
-	log.Info().
-		Str("server", selectedServer.Name).
-		Str("server_host", selectedServer.Host).
-		Str("server_country", selectedServer.Country).
-		Str("provider", selectedServer.Sponsor).
-		Str("server_url", selectedServer.URL).
-		Str("latency", result.Latency).
-		Float64("download_mbps", result.DownloadSpeed).
-		Float64("upload_mbps", result.UploadSpeed).
-		Msg("Speedtest.net test complete")
-
-	jitterFloat := selectedServer.Jitter.Seconds() * 1000
-	result.Jitter = jitterFloat
-
-	return result, nil
-}
-
-func (r *SpeedtestNetRunner) newClient() *st.Speedtest {
-	client := *r.baseClient
-	client.Manager = st.NewDataManager()
-	client.SetNThread(r.config.Connections)
-	return &client
+	return selectedServer, nil
 }
 
 func fetchSpeedtestNetServers(ctx context.Context, client *st.Speedtest) (st.Servers, error) {
@@ -384,11 +228,11 @@ func selectNearestServer(servers []*st.Server) *st.Server {
 }
 
 // resolveServerURL replaces the server URL with the target of its redirects.
-// Some servers redirect the HTTP URL to HTTPS. The library resolves the
-// redirect only before the upload test, so each ping and download request
-// follows it again (showwin/speedtest-go#285). If the request fails, the
+// Some servers redirect the HTTP URL to HTTPS. The library does not resolve
+// the redirect for ping and download requests, so each one follows it again
+// (showwin/speedtest-go#285). If the request fails twice, the
 // URL does not change.
-func resolveServerURL(ctx context.Context, server *st.Server) {
+func resolveServerURL(ctx context.Context, client *http.Client, server *st.Server) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -396,7 +240,10 @@ func resolveServerURL(ctx context.Context, server *st.Server) {
 	if err != nil {
 		return
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		log.Debug().Err(err).Str("url", server.URL).Msg("Failed to resolve speedtest server URL")
 		return
@@ -616,7 +463,8 @@ func (r *SpeedtestNetRunner) fetchGlobalServers(ctx context.Context) ([]ServerRe
 
 // fetchSpeedtestServers discovers nearby servers and returns the detected origin for local requests.
 func fetchSpeedtestServers(ctx context.Context, location *ServerLocation) ([]ServerResponse, *ServerLocation, error) {
-	client := st.New()
+	client := newSpeedtestNetClient(0, nil)
+	defer client.transport.CloseIdleConnections()
 	var userLocation *ServerLocation
 	if location == nil {
 		user, err := client.FetchUserInfoContext(ctx)
