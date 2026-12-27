@@ -17,7 +17,7 @@ You select the provider and the server in the web interface. The keys on this pa
 
 Netronome limits Speedtest.net tests to 5 minutes. This limit applies to tests that you start in the web interface or through the application programming interface (API).
 
-If the caller sets an earlier deadline, Netronome uses that deadline. The limit applies until Netronome makes its [final check](#saving-results) before the database commit.
+If the caller sets an earlier deadline, Netronome uses that deadline. The limit applies until Netronome makes its [final decision to save the result](#saving-results).
 
 Netronome allows up to 30 seconds to find a server and up to 30 seconds for the ping test.
 
@@ -60,7 +60,7 @@ Netronome uses the selected Speedtest.net server ID for the full test. The serve
 
 ### Failed tests
 
-For Speedtest.net, the ping test and each download or upload test that you enable must succeed. If Netronome detects an expired time limit at or before the [final check](#saving-results), the test fails.
+For Speedtest.net, the ping test and each download or upload test that you enable must succeed. If Netronome detects an expired time limit at or before the [final decision](#saving-results), the test fails.
 
 Netronome excludes HTTP error responses from the data transfer and latency measurements.
 
@@ -72,13 +72,13 @@ Netronome sends one Speed Test Failed event for each failed test. To get an aler
 
 ### Saving results
 
-A commit makes a test result permanent in the database. Immediately before the commit, Netronome checks for cancellation and expired time limits.
+A commit makes the result permanent in the database. Immediately before the commit, Netronome makes its final decision to save the result.
 
-If Netronome detects a cancellation at or before this check, it saves no result and sends no notification.
+Netronome makes sure that the caller did not cancel the test and that no time limit expired. If Netronome detects a cancellation at or before this decision, it saves no result and sends no notification.
 
-After the final check passes, Netronome requests the commit and waits for the database to reply. If the client closes the request at this point, Netronome cannot cancel the commit. If PostgreSQL stops responding, the request can stay open indefinitely, even after 5 minutes.
+After Netronome decides to save the result, it requests the commit and waits for the database to reply. If the client closes the request at this point, Netronome cannot cancel the commit. If PostgreSQL stops responding, the request can stay open indefinitely, even after 5 minutes.
 
-If the database confirms the commit, Netronome keeps the result and sends any configured notifications. If the connection breaks before confirmation, the database can still save the result. Before you repeat the test, check the test history.
+If the database reports that the commit succeeded, Netronome sends any configured notifications. If the connection breaks before Netronome receives the reply, the database can still save the result. Before you repeat the test, make sure that the test history contains no result for that test.
 
 The client request can end for these reasons:
 
@@ -144,7 +144,7 @@ The custom file is a JSON array in the `librespeed-cli` server format:
 
 ## Scheduled tests
 
-For all three providers, Netronome limits scheduled tests to 5 minutes. Neither `speedtest.timeout` nor `speedtest.librespeed.timeout` sets this limit. For Speedtest.net, the limit applies until Netronome makes its [final check](#saving-results) before the database commit.
+For all three providers, Netronome limits scheduled tests to 5 minutes. Neither `speedtest.timeout` nor `speedtest.librespeed.timeout` sets this limit. For Speedtest.net, the limit applies until Netronome makes its [final decision to save the result](#saving-results).
 
 Netronome still applies the time limits for each part of the test. These include the [Speedtest.net download and upload limits](#speedtestnet).
 
