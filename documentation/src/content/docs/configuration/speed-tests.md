@@ -15,7 +15,9 @@ You select the provider and the server in the web interface. The keys on this pa
 
 ## Speedtest.net
 
-Netronome sets a fixed limit of 5 minutes for the full Speedtest.net test. This limit applies to tests that you start in the web interface or through the application programming interface (API).
+Netronome limits Speedtest.net tests to 5 minutes. This limit applies to tests that you start in the web interface or through the application programming interface (API).
+
+If the caller sets an earlier deadline, Netronome uses that deadline. The limit applies until Netronome sends the [commit request](#saving-results) to the database.
 
 Netronome allows up to 30 seconds to find a server and up to 30 seconds for the ping test.
 
@@ -58,21 +60,27 @@ Netronome uses the selected Speedtest.net server ID for the full test. The serve
 
 ### Failed tests
 
-For Speedtest.net, the ping test and each download or upload test that you enable must succeed. If the full test or any part of it reaches its time limit, the test fails.
+For Speedtest.net, the ping test and each download or upload test that you enable must succeed. If the test or any part of it reaches its time limit before Netronome sends the [commit request](#saving-results), the test fails.
 
 Netronome excludes HTTP error responses from the data transfer and latency measurements.
 
-If any part of the test fails, Netronome saves no result for that test. The history and the charts omit the failed test. Each chart draws a line between the results before and after the failed test. Earlier results stay in the history.
+If a measurement fails, Netronome saves no result for that test. The history and the charts omit the failed test. Each chart draws a line between the results before and after the failed test. Earlier results stay in the history.
 
 On a slow connection, Netronome can still save a result, for example 0.1 Mbit/s.
 
 Netronome sends one Speed Test Failed event for each failed test. To get an alert, [add a rule](/configuration/notifications/) for this event.
 
-If the client closes the request before Netronome starts to save the result, Netronome cancels the Speedtest.net test. Netronome saves no result and sends no notification.
+### Saving results
 
-After all measurements, Netronome saves the result. This usually takes milliseconds. If the client closes the request after Netronome saves the result, Netronome keeps the result and sends the notification.
+After all measurements succeed, Netronome asks the database to make the result permanent. This final step is the commit.
 
-The request can end for these reasons:
+If the client closes the request before Netronome sends the commit request, Netronome cancels the test. Netronome saves no result and sends no notification.
+
+After Netronome sends the commit request, it waits for the database to reply. Closing the client request cannot cancel the commit. If PostgreSQL stops responding, the request can stay open indefinitely, even after 5 minutes.
+
+If the database confirms the commit, Netronome keeps the result and sends any configured notifications. If the connection breaks before confirmation, the database can still save the result. Check the test history before you repeat the test.
+
+The client request can end for these reasons:
 
 - You close or reload the browser page.
 - The API client stops waiting for a response.
@@ -136,7 +144,7 @@ The custom file is a JSON array in the `librespeed-cli` server format:
 
 ## Scheduled tests
 
-For all three providers, Netronome sets a fixed limit of 5 minutes for the full scheduled test. Neither `speedtest.timeout` nor `speedtest.librespeed.timeout` sets this limit.
+For all three providers, Netronome limits scheduled tests to 5 minutes. Neither `speedtest.timeout` nor `speedtest.librespeed.timeout` sets this limit. For Speedtest.net, the limit applies until Netronome sends the [commit request](#saving-results) to the database.
 
 Netronome still applies the time limits for each part of the test. These include the [Speedtest.net download and upload limits](#speedtestnet).
 
