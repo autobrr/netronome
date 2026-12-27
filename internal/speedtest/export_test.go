@@ -46,6 +46,20 @@ func WithOverlappingDiscovery(
 	})
 }
 
+func WithRejectedUploads(t *testing.T, bothServers bool, run func(*testing.T, Service, database.Service)) {
+	t.Helper()
+	servers := []*fixtureServer{
+		rejectingUploads(FixtureServerID, FixtureServerName, 1),
+		healthyServer(OtherFixtureServerID, OtherFixtureServerName, 200, 8),
+	}
+	if bothServers {
+		servers[1] = rejectingUploads(OtherFixtureServerID, OtherFixtureServerName, 200)
+	}
+	withServiceFixture(t, fixtureConfig(), servers, func(t *testing.T, fixture *serviceFixture) {
+		run(t, fixture.service, fixture.db)
+	})
+}
+
 type interceptedDatabase struct {
 	database.Service
 

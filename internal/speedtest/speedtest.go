@@ -138,10 +138,15 @@ func (s *service) notifyFailure(opts *types.TestOptions, err error) {
 	} else if opts.UseLibrespeed {
 		failed.Provider = "librespeed"
 	}
-	if failure, ok := errors.AsType[*speedtestNetError](err); ok {
-		failed.ServerName = cmp.Or(failure.server(), failed.ServerName)
-		failed.FailedPhase = string(failure.Phase)
-		failed.FailureReason = alertReason(failure.Reason)
+	for _, failure := range speedtestNetFailures(err) {
+		failed.Failures = append(failed.Failures, notifications.SpeedTestFailure{
+			ServerName: failure.server(),
+			Phase:      string(failure.Phase),
+			Reason:     alertReason(failure.Reason),
+		})
+	}
+	if len(failed.Failures) > 0 {
+		failed.ServerName = cmp.Or(failed.Failures[0].ServerName, failed.ServerName)
 	}
 
 	if err := s.notifier.SendSpeedTestNotification(failed); err != nil {
@@ -204,13 +209,13 @@ func (s *service) runTest(ctx context.Context, opts *types.TestOptions, progress
 	}
 
 	if err := s.resultHandler.SaveResult(ctx, result, "speedtest", opts); err != nil {
-		return nil, fmt.Errorf("speedtest.net test failed: %w", &speedtestNetError{
+		return nil, fmt.Errorf("speedtest.net test failed: %w", append(result.failedAttempts, &speedtestNetError{
 			ServerID:   result.ServerID,
 			ServerName: result.Server,
 			ServerHost: result.ServerHost,
 			Phase:      phaseStorage,
 			Reason:     runError(ctx, &measurementError{summary: "the result was not saved", cause: err}),
-		})
+		}))
 	}
 	progress.report(speedtestNetCompletion(result, opts))
 
