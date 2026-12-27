@@ -213,7 +213,7 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	if err != nil {
 		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginUntilDone(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin speed test transaction: %w", err)
 	}
@@ -222,10 +222,32 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	if err := tx.QueryRowContext(ctx, sqlStr, args...).Scan(&result.ID); err != nil {
 		return nil, fmt.Errorf("failed to save speed test: %w", err)
 	}
+	if deadline, limited := ctx.Deadline(); limited && !time.Now().Before(deadline) {
+		return nil, fmt.Errorf("failed to commit speed test: %w", context.DeadlineExceeded)
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit speed test: %w", err)
 	}
 	return &result, nil
+}
+
+// lib/pq ignores ctx until BEGIN is answered. database/sql rolls back a transaction that starts too late.
+func (s *service) beginUntilDone(ctx context.Context) (*sql.Tx, error) {
+	type begun struct {
+		tx  *sql.Tx
+		err error
+	}
+	started := make(chan begun, 1)
+	go func() {
+		tx, err := s.db.BeginTx(ctx, nil)
+		started <- begun{tx, err}
+	}()
+	select {
+	case begun := <-started:
+		return begun.tx, begun.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 type speedTestResultIdentity struct {

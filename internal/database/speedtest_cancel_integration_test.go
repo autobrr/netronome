@@ -4,11 +4,16 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
+	"net"
 	"testing"
 	"time"
 
+	sq "github.com/Masterminds/squirrel"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -85,5 +90,89 @@ func TestSaveNeverHidesACommittedRow(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, saved, page.Total)
 		t.Logf("a save takes %s, %d of %d saves committed", typical, saved, attempts+20)
+	})
+}
+
+type lateTimerContext struct{ deadline time.Time }
+
+func (c lateTimerContext) Deadline() (time.Time, bool) { return c.deadline, true }
+func (lateTimerContext) Done() <-chan struct{}         { return nil }
+func (lateTimerContext) Err() error                    { return nil }
+func (lateTimerContext) Value(any) any                 { return nil }
+
+func TestSaveAfterTheDeadlineStoresNothingBeforeItsTimerFires(t *testing.T) {
+	RunTestWithBothDatabases(t, func(t *testing.T, td *TestDatabase) {
+		ctx := lateTimerContext{time.Now()}
+		_, err := td.Service.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
+		require.NoError(t, err)
+		assert.Zero(t, page.Total)
+	})
+}
+
+type stalledBeginDialer struct {
+	net.Dialer
+
+	release chan struct{}
+}
+
+func (d *stalledBeginDialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
+}
+
+func (d *stalledBeginDialer) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return d.DialContext(ctx, network, address)
+}
+
+func (d *stalledBeginDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := d.Dialer.DialContext(ctx, network, address)
+	return stalledBeginConn{conn, d.release}, err
+}
+
+type stalledBeginConn struct {
+	net.Conn
+
+	release chan struct{}
+}
+
+func (c stalledBeginConn) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("BEGIN")) {
+		<-c.release
+	}
+	return c.Conn.Write(data)
+}
+
+func TestSaveStopsWhileTheTransactionStarts(t *testing.T) {
+	RunTestWithBothDatabases(t, func(t *testing.T, td *TestDatabase) {
+		if td.Config.Type != config.Postgres {
+			t.Skip("SQLite starts a transaction without a network")
+		}
+		c := td.Config
+		connector, err := pq.NewConnector(fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+			c.Host, c.Port, c.User, c.Password, c.DBName, c.SSLMode))
+		require.NoError(t, err)
+		dialer := &stalledBeginDialer{release: make(chan struct{})}
+		connector.Dialer(dialer)
+		db := sql.OpenDB(connector)
+		defer db.Close()
+		stalled := &service{db: db, config: c, sqlBuilder: sq.StatementBuilder.PlaceholderFormat(sq.Dollar)}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		time.AfterFunc(3*time.Second, func() { close(dialer.release) })
+		started := time.Now()
+		_, err = stalled.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(started), 2*time.Second)
+
+		<-dialer.release
+		require.Eventually(t, func() bool { return db.Stats().InUse == 0 }, 5*time.Second, 10*time.Millisecond, "the late transaction ends")
+		page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
+		require.NoError(t, err)
+		assert.Zero(t, page.Total)
 	})
 }

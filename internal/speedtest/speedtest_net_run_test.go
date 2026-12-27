@@ -14,7 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -174,7 +173,6 @@ func TestCancelledRunLeavesNoTrace(t *testing.T) {
 					require.True(t, ok)
 					assert.Equal(t, tt.phase, failure.Phase)
 					assert.Less(t, time.Since(cancelledAt), 300*time.Millisecond, "time to stop")
-					synctest.Wait()
 					requests, progress := watch.total.Load(), updates.Load()
 					time.Sleep(drainOfFixtureLink)
 					assert.Zero(t, watch.active.Load(), "requests that outlived the run")
