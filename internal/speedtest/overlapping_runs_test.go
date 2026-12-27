@@ -22,6 +22,7 @@ import (
 
 	"github.com/autobrr/netronome/internal/config"
 	"github.com/autobrr/netronome/internal/database"
+	"github.com/autobrr/netronome/internal/scheduler"
 	"github.com/autobrr/netronome/internal/server"
 	"github.com/autobrr/netronome/internal/speedtest"
 	"github.com/autobrr/netronome/internal/types"
@@ -41,6 +42,12 @@ func (r *recordedRuns) record(update types.SpeedUpdate) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.updates[update.RunID] = append(r.updates[update.RunID], update)
+}
+
+func (r *recordedRuns) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.updates)
 }
 
 func newStatusAPI(service speedtest.Service, db database.Service) (http.Handler, *recordedRuns) {
@@ -117,6 +124,41 @@ func TestAutomaticAPIRequestRetriesOnAnotherServer(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestScheduleRunsTheNextSlotWhenEveryServerFails(t *testing.T) {
+	speedtest.WithRejectedUploads(t, true, func(t *testing.T, service speedtest.Service, db database.Service) {
+		_, runs := newStatusAPI(service, db)
+		const interval, maxJitter, tick = 5 * time.Minute, 5 * time.Minute, time.Minute
+		slot := time.Now().UTC().Add(tick)
+		_, err := db.CreateSchedule(t.Context(), types.Schedule{
+			Interval: "5m", Enabled: true, NextRun: slot, Options: types.TestOptions{EnableDownload: true, EnableUpload: true},
+		})
+		require.NoError(t, err)
+		slots := scheduler.New(db, service, nil, nil, nil)
+		slots.Start(t.Context())
+		defer slots.Stop()
+
+		for run := range 4 {
+			time.Sleep(time.Until(slot.Add(tick + time.Second)))
+			require.Equal(t, run+1, runs.count(), "runs after the slot at %s", slot)
+			stored, err := db.GetSchedules(t.Context())
+			require.NoError(t, err)
+			require.Len(t, stored, 1)
+			require.GreaterOrEqual(t, stored[0].NextRun.Sub(slot), interval)
+			require.LessOrEqual(t, stored[0].NextRun.Sub(slot), interval+maxJitter)
+			slot = stored[0].NextRun
+		}
+		slots.Stop()
+		time.Sleep(interval)
+
+		runs.mu.Lock()
+		defer runs.mu.Unlock()
+		for id, updates := range runs.updates {
+			last := updates[len(updates)-1]
+			assert.True(t, last.RunEnded && last.IsScheduled && !last.IsComplete, "run %s: %+v", id, last)
+		}
+	})
 }
 
 func isRunning(ended <-chan struct{}) bool {

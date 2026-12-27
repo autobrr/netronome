@@ -56,15 +56,45 @@ If you select a speed test server, Netronome uses only that server.
 
 If you do not select a server, Netronome sends a short ping to each server in the list. An HTTP error response does not count as an answer. In a schedule, "Closest server (auto)" tells Netronome to select the server.
 
-Netronome finds the nearest server that answers. It compares that server with all other servers that answer and are at most 5 kilometers farther away. Netronome selects the server with the lowest latency in this group.
+On each attempt, Netronome applies the [rules for recent failures](#server-selection-after-a-failure). From the available servers, Netronome finds the nearest server that answers. It compares that server with the others that answer and are at most 5 kilometers farther away. Netronome selects the server with the lowest latency in this group.
 
-If no server answers, Netronome tries the nearest server.
+If no available server answers, Netronome tries the nearest available server.
 
 To use a server that is not in the list, type its ID in the Server ID field and add it. Netronome then asks Speedtest.net for the server with that ID.
 
 Some servers redirect HTTP requests to HTTPS. Before the test starts, Netronome follows redirects to find the initial address for the test.
 
 Netronome uses one Speedtest.net server ID per attempt. The server can redirect individual requests to other addresses. Netronome saves the result under the selected ID.
+
+### Server selection after a failure
+
+After a Speedtest.net server fails a test, automatic selection skips it for 24 hours. Each new failure restarts the 24 hours. If the second attempt succeeds, the first failure still counts.
+
+Netronome shares the failure record across all schedules and manual tests on the same instance. If you select the server yourself, Netronome always uses it. A failure on that server also counts.
+
+To use the server again sooner, open Server Selection on the Speed Test tab. Select the server. Click Run to test both download and upload.
+
+If the ping test and both transfers succeed, Netronome can select the server again immediately. A successful test that omits either transfer does not end the 24 hours.
+
+Netronome counts these failures:
+
+- The ping test fails.
+- The server refuses the connection or the connection breaks.
+- The download or upload transfers no data or produces an invalid speed.
+- The ping test, the download test, or the upload test reaches its own time limit.
+
+These events do not start the 24 hours:
+
+- The server does not answer the short ping before selection.
+- The search for servers fails.
+- The caller cancels the test.
+- The full speed test reaches its time limit.
+
+If every remaining server failed in the last 24 hours, Netronome tries the server whose last failure was the earliest.
+
+In the log, find "Automatic speed tests avoid this server after a failure". The entry shows the server name and ID. The `excluded_until` field shows when the 24 hours end.
+
+Netronome keeps the failures in memory. After a restart, Netronome can select any server again. The server list stays the same.
 
 ### Failed tests
 

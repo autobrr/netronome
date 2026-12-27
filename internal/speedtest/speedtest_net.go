@@ -66,6 +66,7 @@ type SpeedtestNetRunner struct {
 	catalogueStore     serverCatalogueStore
 	serverFetches      singleflight.Group
 	lastObservation    atomic.Int64
+	exclusions         serverExclusions
 	fetchServers       serverFetcher
 	globalLocations    map[string]ServerLocation
 }
@@ -98,6 +99,8 @@ func NewSpeedtestNetRunner(cfg config.SpeedTestConfig, store serverCatalogueStor
 // If an automatically selected server fails, RunTest repeats the whole test once on a different server
 // within the same deadline. It never replaces a requested server. The result holds only validated
 // measurements from one server. The error names each server that failed.
+// Automatic selection avoids a server for 24 hours after it failed a test in this process, unless every
+// remaining server failed. A later test of that server with ping, download and upload ends this early.
 func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions, progress *runProgress) (*Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
 	defer cancel()
@@ -122,7 +125,7 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 				break
 			}
 		}
-		server := selectNearestServer(candidates)
+		server := selectNearestServer(r.exclusions.eligible(candidates))
 		result, failure := r.testServer(ctx, server, opts, progress)
 		if failure == nil {
 			result.failedAttempts = failures
@@ -152,7 +155,9 @@ func (r *SpeedtestNetRunner) testServer(
 		Bool("enable_upload", opts.EnableUpload).
 		Msg("Starting speedtest.net test")
 
+	startedAt := time.Now()
 	measurement, failure := r.newAttempt(server, progress).run(ctx, opts)
+	r.assessServer(server, startedAt, opts, failure)
 	if failure != nil {
 		return nil, failure
 	}
@@ -169,6 +174,23 @@ func (r *SpeedtestNetRunner) testServer(
 		Float64("upload_mbps", result.UploadSpeed).
 		Msg("Speedtest.net test complete")
 	return result, nil
+}
+
+func (r *SpeedtestNetRunner) assessServer(
+	server *st.Server, startedAt time.Time, opts *types.TestOptions, failure *speedtestNetError,
+) {
+	switch {
+	case failure == nil && opts.EnableDownload && opts.EnableUpload:
+		r.exclusions.recordFullSuccess(server.ID, startedAt)
+	case failure != nil && !failure.endedRun():
+		if r.exclusions.recordFailure(server.ID, startedAt) {
+			log.Info().
+				Str("server_id", server.ID).
+				Str("server_name", server.Sponsor).
+				Time("excluded_until", time.Now().Add(serverExclusionPeriod)).
+				Msg("Automatic speed tests avoid this server after a failure")
+		}
+	}
 }
 
 func (r *SpeedtestNetRunner) discoverServers(run context.Context, opts *types.TestOptions) (st.Servers, error) {
