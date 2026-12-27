@@ -106,6 +106,26 @@ func TestStatusWithoutARunFollowsTheTestWithoutARunID(t *testing.T) {
 	assert.Equal(t, final, runs.status(""))
 }
 
+func TestScheduledRunRevealsTheManualRunBehindAnEndedOne(t *testing.T) {
+	var runs speedTestRuns
+	require.True(t, runs.reserve("generated", unnamedRun))
+	require.True(t, runs.reserve("manual", namedRun))
+	upload := manualUpdate("manual", "upload")
+	runs.record(upload)
+	final := completed(manualUpdate("generated", "complete"))
+	runs.record(final)
+	runs.release("generated")
+	assert.Equal(t, final, runs.status(""), "the client without a run ID reads its outcome")
+
+	runs.record(scheduledUpdate("scheduled", "ping"))
+	assert.Equal(t, upload, runs.status(""))
+	runs.record(completed(scheduledUpdate("scheduled", "complete")))
+	assert.Equal(t, upload, runs.status(""))
+	last := completed(manualUpdate("manual", "complete"))
+	runs.record(last)
+	assert.Equal(t, last, runs.status(""))
+}
+
 func TestRunIDStaysReservedUntilItsRequestEnds(t *testing.T) {
 	var runs speedTestRuns
 	require.True(t, runs.reserve("run", namedRun))

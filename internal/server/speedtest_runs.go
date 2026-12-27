@@ -88,19 +88,16 @@ func (r *speedTestRuns) add(added speedTestRun) {
 	if r.byID == nil {
 		r.byID = make(map[string]speedTestRun)
 	}
-	if !r.runsFor(added.owner + 1) {
-		r.defaultID = added.update.RunID
-	}
-	r.byID[added.update.RunID] = added
-}
-
-func (r *speedTestRuns) runsFor(lowest runOwner) bool {
+	preferred := added
 	for _, run := range r.byID {
-		if run.owner >= lowest && run.active() {
-			return true
+		if run.active() && run.owner > preferred.owner {
+			preferred = run
 		}
 	}
-	return false
+	if preferred.owner == added.owner || !r.byID[r.defaultID].active() {
+		r.defaultID = preferred.update.RunID
+	}
+	r.byID[added.update.RunID] = added
 }
 
 func (r *speedTestRuns) status(id string) types.SpeedUpdate {
