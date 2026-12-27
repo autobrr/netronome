@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	st "github.com/showwin/speedtest-go/speedtest"
@@ -357,44 +358,50 @@ func TestFailedSaveIsNotRetried(t *testing.T) {
 }
 
 func TestRetryStopsWithItsRun(t *testing.T) {
-	const allowed = 40 * time.Second
-	duringRetry := func(act func()) func(types.SpeedUpdate) {
-		var once sync.Once
-		return func(update types.SpeedUpdate) {
-			if update.ServerName == "Hostinger" && update.Type == "download" && update.Speed > 0 {
-				once.Do(act)
+	type observer = func(types.SpeedUpdate)
+	cancelInDownloadOf := func(server string) func(context.Context, func()) observer {
+		return func(_ context.Context, cancel func()) observer {
+			var once sync.Once
+			return func(update types.SpeedUpdate) {
+				if update.ServerName == server && update.Type == "download" && update.Speed > 0 {
+					once.Do(cancel)
+				}
 			}
 		}
 	}
+	unobserved := func(context.Context, func()) observer { return nil }
 	overallLimit := "Reason: the test reached its overall time limit"
 	tests := []struct {
-		name    string
-		observe func(ctx context.Context, cancel func()) func(types.SpeedUpdate)
-		limit   time.Duration
-		retried bool
-		payload string
+		name     string
+		observe  func(ctx context.Context, cancel func()) observer
+		limit    time.Duration
+		retried  bool
+		failures int
+		payload  string
 	}{
-		{"cancelled between the attempts", func(_ context.Context, cancel func()) func(types.SpeedUpdate) { return onReset(cancel) }, time.Hour, false, ""},
-		{"cancelled during the retry", func(_ context.Context, cancel func()) func(types.SpeedUpdate) { return duringRetry(cancel) }, time.Hour, true, ""},
+		{name: "cancelled during the first attempt", observe: cancelInDownloadOf("ORANGE FRANCE"), limit: time.Hour, failures: 1},
+		{name: "cancelled between the attempts", observe: func(_ context.Context, cancel func()) observer { return onReset(cancel) }, limit: time.Hour, failures: 2},
+		{name: "cancelled during the retry", observe: cancelInDownloadOf("Hostinger"), limit: time.Hour, retried: true, failures: 2},
 		{
-			"deadline between the attempts",
-			func(ctx context.Context, _ func()) func(types.SpeedUpdate) {
-				return onReset(func() { <-ctx.Done() })
-			},
-			allowed, false, " | Phase: **server selection** | " + overallLimit,
+			name: "deadline during the first attempt", observe: unobserved, limit: 10 * time.Second, failures: 1,
+			payload: "[FAIL] Speed Test Failed - Provider: **speedtest** | Server: **ORANGE FRANCE (62028)** | Phase: **download** | " + overallLimit,
 		},
 		{
-			"deadline during the retry",
-			func(context.Context, func()) func(types.SpeedUpdate) { return func(types.SpeedUpdate) {} },
-			allowed, true, secondServerFailed + " | Phase: **upload** | " + overallLimit,
+			name: "deadline between the attempts", limit: 40 * time.Second, failures: 2,
+			observe: func(ctx context.Context, _ func()) observer { return onReset(func() { <-ctx.Done() }) },
+			payload: bothServersFailed + " | Phase: **server selection** | " + overallLimit,
 		},
 		{
-			"five minutes during the retry",
-			func(context.Context, func()) func(types.SpeedUpdate) {
+			name: "deadline during the retry", observe: unobserved, limit: 40 * time.Second, retried: true, failures: 2,
+			payload: bothServersFailed + secondServerFailed + " | Phase: **upload** | " + overallLimit,
+		},
+		{
+			name: "five minutes during the retry", retried: true, failures: 2,
+			observe: func(context.Context, func()) observer {
 				started := time.Now()
-				return onReset(func() { time.Sleep(4*time.Minute + 55*time.Second - time.Since(started)) })
+				return onReset(func() { time.Sleep(speedtestNetRunLimit - 5*time.Second - time.Since(started)) })
 			},
-			0, true, secondServerFailed + " | Phase: **download** | " + overallLimit,
+			payload: bothServersFailed + secondServerFailed + " | Phase: **download** | " + overallLimit,
 		},
 	}
 	for _, tt := range tests {
@@ -412,21 +419,18 @@ func TestRetryStopsWithItsRun(t *testing.T) {
 					result, err := entry.run(fixture, ctx, fullTest())
 
 					assert.Nil(t, result)
-					switch {
-					case tt.payload == "":
+					if tt.payload == "" {
 						require.ErrorIs(t, err, errRunCancelled)
 						assert.Less(t, time.Since(cancelledAt), 300*time.Millisecond, "time to stop")
-					case tt.limit == 0:
+					} else {
 						require.ErrorIs(t, err, errRunDeadline)
-						assert.Equal(t, speedtestNetRunLimit, time.Since(started))
-					default:
-						require.ErrorIs(t, err, errRunDeadline)
-						assert.InDelta(t, allowed.Seconds(), time.Since(started).Seconds(), 0.1)
+						assert.InDelta(t, cmp.Or(tt.limit, speedtestNetRunLimit).Seconds(), time.Since(started).Seconds(), 0.1)
 					}
+					assert.Len(t, speedtestNetFailures(err), tt.failures)
 					assert.Equal(t, tt.retried, fixture.attempted(secondServerID))
 
-					progress := len(updatesByRun(fixture.network)[fixture.network.lastUpdate().RunID])
-					requests := watch.total.Load()
+					synctest.Wait()
+					progress, requests := len(fixture.network.progress), watch.total.Load()
 					time.Sleep(libraryWorkerExitDelay)
 					assert.Equal(t, requests, watch.total.Load(), "requests after the run")
 					assert.Len(t, fixture.network.progress, progress, "progress after the run")
@@ -434,7 +438,7 @@ func TestRetryStopsWithItsRun(t *testing.T) {
 						fixture.requireNoTrace(t)
 					} else {
 						fixture.requireSingleFailure(t)
-						assert.Equal(t, []string{bothServersFailed + tt.payload}, fixture.failurePayloads())
+						assert.Equal(t, []string{tt.payload}, fixture.failurePayloads())
 					}
 					if entry.name == "service" {
 						last := fixture.network.lastUpdate()
