@@ -454,7 +454,7 @@ export const SpeedHistoryChart: React.FC<SpeedHistoryChartProps> = ({
                   fontWeight: "medium",
                 }}
                 itemStyle={{ color: "var(--tooltip-text)" }}
-                formatter={(value: number | string, name: string) => {
+                formatter={(value, name) => {
                   if (typeof value === "number") {
                     if (name === "Download" || name === "Upload") {
                       return [`${value.toFixed(1)} Mbps`, name];
@@ -464,8 +464,8 @@ export const SpeedHistoryChart: React.FC<SpeedHistoryChartProps> = ({
                   }
                   return [value, name];
                 }}
-                labelFormatter={(timestamp: number) => {
-                  return new Date(timestamp).toLocaleString();
+                labelFormatter={(timestamp) => {
+                  return new Date(String(timestamp)).toLocaleString();
                 }}
               />
 
@@ -707,11 +707,12 @@ export const SpeedHistoryChart: React.FC<SpeedHistoryChartProps> = ({
             }}
             // Allow tooltip to work on touch devices
             trigger={isMobile ? "click" : "hover"}
-            formatter={(value: number, name: string) => {
+            formatter={(value, name) => {
+              const digits = Number(value).toFixed(isMobile ? 1 : 2);
               if (name === "Download" || name === "Upload") {
-                return [`${value.toFixed(isMobile ? 1 : 2)} Mbps`, name];
+                return [`${digits} Mbps`, name];
               }
-              return [`${value.toFixed(isMobile ? 1 : 2)} ms`, name];
+              return [`${digits} ms`, name];
             }}
             labelFormatter={(label, payload) => {
               if (payload && payload.length > 0) {
@@ -723,7 +724,7 @@ export const SpeedHistoryChart: React.FC<SpeedHistoryChartProps> = ({
 
                 const formattedDate =
                   data.timestamp ||
-                  formatters.chartTooltip(label, timeRange);
+                  formatters.chartTooltip(String(label), timeRange);
 
                 return (
                   <>

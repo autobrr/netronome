@@ -182,7 +182,7 @@ export const MonitorPerformanceChart: React.FC<
                 fontWeight: "medium",
               }}
               itemStyle={{ color: "var(--tooltip-text)" }}
-              formatter={(value: number | string) => {
+              formatter={(value) => {
                 if (typeof value === "number") {
                   return value.toFixed(1);
                 }
