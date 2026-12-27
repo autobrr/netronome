@@ -115,7 +115,7 @@ func TestSaveAfterTheDeadlineStoresNothingBeforeItsTimerFires(t *testing.T) {
 type stalledBeginDialer struct {
 	net.Dialer
 
-	release chan struct{}
+	stalled, release chan struct{}
 }
 
 func (d *stalledBeginDialer) Dial(network, address string) (net.Conn, error) {
@@ -130,18 +130,19 @@ func (d *stalledBeginDialer) DialTimeout(network, address string, timeout time.D
 
 func (d *stalledBeginDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	conn, err := d.Dialer.DialContext(ctx, network, address)
-	return stalledBeginConn{conn, d.release}, err
+	return stalledBeginConn{conn, d}, err
 }
 
 type stalledBeginConn struct {
 	net.Conn
 
-	release chan struct{}
+	dialer *stalledBeginDialer
 }
 
 func (c stalledBeginConn) Write(data []byte) (int, error) {
 	if bytes.Contains(data, []byte("BEGIN")) {
-		<-c.release
+		close(c.dialer.stalled)
+		<-c.dialer.release
 	}
 	return c.Conn.Write(data)
 }
@@ -155,21 +156,29 @@ func TestSaveStopsWhileTheTransactionStarts(t *testing.T) {
 		connector, err := pq.NewConnector(fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
 			c.Host, c.Port, c.User, c.Password, c.DBName, c.SSLMode))
 		require.NoError(t, err)
-		dialer := &stalledBeginDialer{release: make(chan struct{})}
+		dialer := &stalledBeginDialer{stalled: make(chan struct{}), release: make(chan struct{})}
 		connector.Dialer(dialer)
 		db := sql.OpenDB(connector)
 		defer db.Close()
 		stalled := &service{db: db, config: c, sqlBuilder: sq.StatementBuilder.PlaceholderFormat(sq.Dollar)}
 
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		time.AfterFunc(3*time.Second, func() { close(dialer.release) })
-		started := time.Now()
-		_, err = stalled.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Less(t, time.Since(started), 2*time.Second)
+		saved := make(chan error, 1)
+		go func() {
+			_, err := stalled.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
+			saved <- err
+		}()
+		<-dialer.stalled
+		cancel()
+		select {
+		case err := <-saved:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			assert.Fail(t, "the save still waits for the transaction")
+		}
 
-		<-dialer.release
+		close(dialer.release)
 		require.Eventually(t, func() bool { return db.Stats().InUse == 0 }, 5*time.Second, 10*time.Millisecond, "the late transaction ends")
 		page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
 		require.NoError(t, err)
