@@ -164,27 +164,50 @@ func TestOnlyServerFailuresExcludeAServer(t *testing.T) {
 	tests := []struct {
 		name      string
 		sabotage  func(*fixtureServer)
+		timeout   int
 		interrupt func(fixture *serviceFixture, cancel func())
 		limit     time.Duration
 		attempted []string
-		excluded  bool
+		excluded  string
 	}{
-		{name: "rejected test ping", sabotage: func(s *fixtureServer) { s.ping = servePings(pingsOfDiscovery, status(503, "")) }, attempted: both, excluded: true},
-		{name: "unanswered test ping", sabotage: func(s *fixtureServer) { s.ping = servePings(pingsOfDiscovery, hang) }, attempted: both, excluded: true},
-		{name: "lost connection", sabotage: func(s *fixtureServer) { s.ping = servePings(pingsOfDiscovery, dropConnection) }, attempted: both, excluded: true},
-		{name: "empty download", sabotage: func(s *fixtureServer) { s.download = status(200, "") }, attempted: both, excluded: true},
-		{name: "download time limit", sabotage: func(s *fixtureServer) { s.download = hang }, attempted: both, excluded: true},
-		{name: "rejected upload", sabotage: func(s *fixtureServer) { s.upload = status(500, "") }, attempted: both, excluded: true},
-		{name: "upload time limit", sabotage: func(s *fixtureServer) { s.upload = hang }, attempted: both, excluded: true},
+		{
+			name: "rejected test ping", sabotage: func(s *fixtureServer) { s.ping = servePings(pingsOfDiscovery, status(503, "")) },
+			attempted: both, excluded: "ping: no successful ping response: HTTP 503 Service Unavailable",
+		},
+		{
+			name: "ping time limit", sabotage: func(s *fixtureServer) { s.ping = servePings(pingsOfDiscovery, hang) },
+			attempted: both, excluded: "ping: timed out after 30s",
+		},
+		{
+			name: "lost connection", sabotage: func(s *fixtureServer) { s.ping = servePings(pingsOfDiscovery, dropConnection) },
+			attempted: both, excluded: "ping: no successful ping response: EOF",
+		},
+		{
+			name: "empty download", sabotage: func(s *fixtureServer) { s.download = status(200, "") },
+			attempted: both, excluded: "download: no data was transferred",
+		},
+		{
+			name: "download time limit", sabotage: func(s *fixtureServer) { s.download = hang }, timeout: 5,
+			attempted: both, excluded: "download: timed out after 5s",
+		},
+		{
+			name: "rejected upload", sabotage: func(s *fixtureServer) { s.upload = status(500, "") },
+			attempted: both, excluded: "upload: no data was transferred: HTTP 500 Internal Server Error",
+		},
+		{
+			name: "upload time limit", sabotage: func(s *fixtureServer) { s.upload = hang }, timeout: 15,
+			attempted: both, excluded: "upload: timed out after 15s",
+		},
+		{
+			name: "server failure and then a cancelled retry", sabotage: func(s *fixtureServer) { s.upload = status(500, "") },
+			interrupt: cancelDuringDownloadOf("Hostinger"),
+			attempted: both, excluded: "upload: no data was transferred: HTTP 500 Internal Server Error",
+		},
 		{name: "missed discovery probe", sabotage: func(s *fixtureServer) { missDiscovery(s) }, attempted: []string{secondServerID}},
 		{name: "failed discovery", interrupt: failDiscoveryOnce},
 		{name: "cancelled test", interrupt: cancelDuringDownloadOf("ORANGE FRANCE"), attempted: []string{firstServerID}},
 		{name: "overall deadline", limit: 10 * time.Second, attempted: []string{firstServerID}},
 		{name: "overall deadline on a silent server", sabotage: func(s *fixtureServer) { s.download = hang }, limit: 10 * time.Second, attempted: []string{firstServerID}},
-		{
-			name: "server failure and then a cancelled retry", sabotage: func(s *fixtureServer) { s.upload = status(500, "") },
-			interrupt: cancelDuringDownloadOf("Hostinger"), attempted: both, excluded: true,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -197,19 +220,36 @@ func TestOnlyServerFailuresExcludeAServer(t *testing.T) {
 				attempts := recordAttempts(fixture.network)
 				ctx, cancel := context.WithTimeout(t.Context(), cmp.Or(tt.limit, time.Hour))
 				defer cancel()
+				if tt.timeout > 0 {
+					runner := fixture.service.speedtestNetRunner
+					usual := runner.config.Timeout
+					runner.config.Timeout = tt.timeout
+					fixture.network.observe = onReset(func() { runner.config.Timeout = usual })
+				}
 				if tt.interrupt != nil {
 					tt.interrupt(fixture, cancel)
 				}
-				_, _ = fixture.service.RunTest(ctx, fullTest())
-				require.Equal(t, tt.attempted, slices.Compact(attempts.take()))
-				fixture.network.observe = nil
-
-				_, _ = fixture.service.RunTest(t.Context(), fullTest())
-				wanted := firstServerID
-				if tt.excluded {
-					wanted = secondServerID
+				result, err := fixture.service.RunTest(ctx, fullTest())
+				failures := speedtestNetFailures(err)
+				if err == nil {
+					failures = result.failedAttempts
 				}
-				assert.Equal(t, wanted, attempts.take()[0])
+				require.Equal(t, tt.attempted, slices.Compact(attempts.take()))
+				wanted := firstServerID
+				if tt.excluded != "" {
+					wanted = secondServerID
+					require.NotEmpty(t, failures)
+					require.Equal(t, firstServerID, failures[0].ServerID)
+					require.Equal(t, tt.excluded, fmt.Sprintf("%s: %v", failures[0].Phase, failures[0].Reason))
+				}
+
+				fixture.network.observe = nil
+				time.Sleep(libraryWorkerExitDelay)
+				*first = *healthyServer(firstServerID, "ORANGE FRANCE", 1, 8)
+				result, err = fixture.service.RunTest(t.Context(), fullTest())
+				require.NoError(t, err)
+				assert.Equal(t, []string{wanted}, attempts.take())
+				assert.Equal(t, wanted, result.ServerID)
 			})
 		})
 	}
