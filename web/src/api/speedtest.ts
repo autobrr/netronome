@@ -4,7 +4,7 @@
  */
 
 import { getApiUrl } from "@/utils/baseUrl";
-import { SpeedTestOptions } from "@/types/speedtest";
+import type { SpeedTestOptions, SpeedTestOutcome, SpeedTestUpdate } from "@/types/speedtest";
 import type { Server } from "@/types/types";
 import type { SpeedtestServerQuery } from "@/utils/speedtestSettings";
 import {
@@ -147,15 +147,15 @@ export async function getSchedules() {
   }
 }
 
-/** Starts a speed test with the selected provider and server options. */
-export async function runSpeedTest(options: SpeedTestOptions) {
+/** Runs a speed test and waits for its result. The run ID gives access to its status while it runs. */
+export async function runSpeedTest(options: SpeedTestOptions, runId: string): Promise<SpeedTestOutcome> {
   try {
     const response = await fetch(getApiUrl("/speedtest"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(options),
+      body: JSON.stringify({ ...options, runId }),
     });
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
@@ -191,10 +191,10 @@ export async function getPublicHistory(
   }
 }
 
-/** Reads the currently running speed test's status without using a cached response. */
-export async function getSpeedTestStatus() {
+/** Reads the status of one speed test run without using a cached response. */
+export async function getSpeedTestStatus(runId: string): Promise<SpeedTestUpdate> {
   try {
-    const response = await fetch(getApiUrl("/speedtest/status"), {
+    const response = await fetch(getApiUrl(`/speedtest/status?${new URLSearchParams({ runId })}`), {
       headers: {
         "Cache-Control": "no-cache",
         Pragma: "no-cache",

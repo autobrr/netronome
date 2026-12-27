@@ -40,7 +40,7 @@ type Server struct {
 	auth                 *AuthHandler
 	notifier             *notifications.Notifier
 	mu                   sync.RWMutex
-	lastUpdate           *types.SpeedUpdate
+	speedTestRuns        speedTestRuns
 	lastTracerouteUpdate *types.TracerouteUpdate
 	lastPacketLossUpdate *types.PacketLossUpdate
 	lastDNSUpdate        *types.DNSUpdate
@@ -104,7 +104,6 @@ func NewServer(speedtest speedtest.Service, db database.Service, scheduler sched
 		scheduler:         scheduler,
 		auth:              NewAuthHandler(db, oidcConfig, cfg.OIDC.Issuer != "", cfg.Session.Secret, cfg.Auth.Whitelist),
 		notifier:          notifier,
-		lastUpdate:        &types.SpeedUpdate{},
 		config:            cfg,
 		licenseService:    licenseService,
 	}
@@ -114,11 +113,10 @@ func NewServer(speedtest speedtest.Service, db database.Service, scheduler sched
 }
 
 func (s *Server) BroadcastUpdate(update types.SpeedUpdate) {
-	s.mu.Lock()
-	s.lastUpdate = &update
-	s.mu.Unlock()
+	s.speedTestRuns.record(update)
 
 	log.Trace().
+		Str("runId", update.RunID).
 		Bool("isScheduled", update.IsScheduled).
 		Str("type", update.Type).
 		Str("server", update.ServerName).

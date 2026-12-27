@@ -20,6 +20,7 @@ type TestOptions struct {
 	ServerHost       string   `json:"serverHost"`
 	ServerName       string   `json:"serverName"`
 	IsPublicServer   bool     `json:"isPublicServer"`
+	RunID            string   `json:"-"`
 }
 
 func (o *TestOptions) UsesSpeedtestNet() bool {
@@ -27,6 +28,8 @@ func (o *TestOptions) UsesSpeedtestNet() bool {
 }
 
 type SpeedUpdate struct {
+	RunID       string  `json:"runId,omitempty"`
+	Revision    int     `json:"revision,omitzero"`
 	Type        string  `json:"type"`
 	ServerName  string  `json:"serverName"`
 	Speed       float64 `json:"speed"`
@@ -35,6 +38,7 @@ type SpeedUpdate struct {
 	Latency     string  `json:"latency,omitempty"`
 	IsScheduled bool    `json:"isScheduled"`
 	TestType    string  `json:"testType,omitempty"` // "speedtest", "iperf3", "librespeed"
+	RunEnded    bool    `json:"-"`
 }
 
 type Schedule struct {

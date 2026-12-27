@@ -62,7 +62,6 @@ type SpeedtestNetRunner struct {
 	listServers        func(context.Context, *st.Speedtest) (st.Servers, error)
 	configureTransport func(*http.Transport)
 	config             config.SpeedTestConfig
-	progressCallback   func(types.SpeedUpdate)
 	catalogueStore     serverCatalogueStore
 	serverFetches      singleflight.Group
 	lastObservation    atomic.Int64
@@ -93,14 +92,10 @@ func NewSpeedtestNetRunner(cfg config.SpeedTestConfig, store serverCatalogueStor
 	return runner
 }
 
-func (r *SpeedtestNetRunner) SetProgressCallback(callback func(types.SpeedUpdate)) {
-	r.progressCallback = callback
-}
-
 // RunTest executes a Speedtest.net test against a requested server or the nearest available server.
 // Requested IDs omitted from the public list are looked up directly before the test is rejected.
 // The result holds only validated measurements: if one enabled phase fails, the whole run fails.
-func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
+func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOptions, progress *runProgress) (*Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, speedtestNetRunLimit)
 	defer cancel()
 
@@ -125,7 +120,7 @@ func (r *SpeedtestNetRunner) RunTest(ctx context.Context, opts *types.TestOption
 		Bool("enable_upload", opts.EnableUpload).
 		Msg("Starting speedtest.net test")
 
-	measurement, err := r.newAttempt(selectedServer, opts.IsScheduled).run(ctx, opts)
+	measurement, err := r.newAttempt(selectedServer, progress).run(ctx, opts)
 	if err != nil {
 		logSpeedtestNetFailure(err, opts)
 		return nil, err

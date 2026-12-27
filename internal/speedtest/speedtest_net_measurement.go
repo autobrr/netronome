@@ -158,10 +158,10 @@ type speedtestNetAttempt struct {
 	responses       *measurementTransport
 	transferTimeout time.Duration
 	connections     int
-	progress        func(types.SpeedUpdate)
+	progress        *runProgress
 }
 
-func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, isScheduled bool) *speedtestNetAttempt {
+func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, progress *runProgress) *speedtestNetAttempt {
 	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
 	client.transport.DialContext = discardUnsentOnClose(client.transport.DialContext)
 	responses := &measurementTransport{next: client.http.Transport}
@@ -179,15 +179,7 @@ func (r *SpeedtestNetRunner) newAttempt(selected *st.Server, isScheduled bool) *
 		responses:       responses,
 		transferTimeout: time.Duration(r.config.Timeout) * time.Second,
 		connections:     r.config.Connections,
-		progress: func(update types.SpeedUpdate) {
-			if r.progressCallback == nil {
-				return
-			}
-			update.ServerName = server.Sponsor
-			update.IsScheduled = isScheduled
-			update.TestType = "speedtest"
-			r.progressCallback(update)
-		},
+		progress:        progress,
 	}
 }
 
@@ -226,9 +218,9 @@ func (a *speedtestNetAttempt) run(ctx context.Context, opts *types.TestOptions) 
 }
 
 func (a *speedtestNetAttempt) report(ctx context.Context, update types.SpeedUpdate) {
-	if endError(ctx) == nil {
-		a.progress(update)
-	}
+	update.ServerName = a.server.Sponsor
+	update.TestType = "speedtest"
+	a.progress.reportDuring(ctx, update)
 }
 
 func (a *speedtestNetAttempt) fail(ctx context.Context, phase speedtestNetPhase, reason error) error {

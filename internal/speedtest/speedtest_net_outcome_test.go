@@ -248,18 +248,22 @@ func TestDisabledDirectionsAreIgnored(t *testing.T) {
 }
 
 func TestFinalUpdate(t *testing.T) {
+	noSpeed := func(*Result) float64 { return 0 }
+	downloadSpeed := func(result *Result) float64 { return result.DownloadSpeed }
+	uploadSpeed := func(result *Result) float64 { return result.UploadSpeed }
 	tests := []struct {
-		name       string
-		options    *types.TestOptions
-		updateType string
-		isComplete bool
+		name    string
+		options *types.TestOptions
+		speed   func(*Result) float64
 	}{
-		{"scheduled ping only", &types.TestOptions{IsScheduled: true}, "ping", false},
-		{"scheduled download only", &types.TestOptions{IsScheduled: true, EnableDownload: true}, "download", true},
-		{"scheduled full test", &types.TestOptions{IsScheduled: true, EnableDownload: true, EnableUpload: true}, "complete", true},
-		{"manual ping only", &types.TestOptions{}, "complete", true},
-		{"manual download only", &types.TestOptions{EnableDownload: true}, "download", true},
-		{"manual full test", fullTest(), "complete", true},
+		{"scheduled ping only", &types.TestOptions{IsScheduled: true}, noSpeed},
+		{"scheduled download only", &types.TestOptions{IsScheduled: true, EnableDownload: true}, downloadSpeed},
+		{"scheduled upload only", &types.TestOptions{IsScheduled: true, EnableUpload: true}, uploadSpeed},
+		{"scheduled full test", &types.TestOptions{IsScheduled: true, EnableDownload: true, EnableUpload: true}, uploadSpeed},
+		{"manual ping only", &types.TestOptions{}, noSpeed},
+		{"manual download only", &types.TestOptions{EnableDownload: true}, downloadSpeed},
+		{"manual upload only", &types.TestOptions{EnableUpload: true}, uploadSpeed},
+		{"manual full test", fullTest(), uploadSpeed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -270,17 +274,11 @@ func TestFinalUpdate(t *testing.T) {
 				fixture.requireSingleSuccess(t, result)
 
 				last := fixture.network.lastUpdate()
-				assert.Equal(t, tt.updateType, last.Type)
-				assert.Equal(t, tt.isComplete, last.IsComplete)
+				assert.Equal(t, "complete", last.Type)
+				assert.True(t, last.IsComplete)
 				assert.Equal(t, tt.options.IsScheduled, last.IsScheduled)
-				if tt.updateType == "download" {
-					assert.InDelta(t, result.DownloadSpeed, last.Speed, 1e-9)
-				}
-				completed := 0
-				if tt.isComplete {
-					completed = 1
-				}
-				assert.Equal(t, completed, fixture.network.completedUpdates())
+				assert.InDelta(t, tt.speed(result), last.Speed, 1e-9)
+				assert.Equal(t, 1, fixture.network.completedUpdates())
 			})
 		})
 	}
@@ -359,7 +357,7 @@ func TestErrorBodyAddsNoMeasuredBytes(t *testing.T) {
 		network := newFixtureNetwork(t, server)
 		runner := NewSpeedtestNetRunner(fixtureConfig(), &memoryServerCatalogueStore{})
 		network.install(runner)
-		attempt := runner.newAttempt(&st.Server{ID: server.id, URL: "http://" + server.host() + "/speedtest/upload.php"}, false)
+		attempt := runner.newAttempt(&st.Server{ID: server.id, URL: "http://" + server.host() + "/speedtest/upload.php"}, silentProgress())
 
 		transfer := attempt.download(t.Context())
 
@@ -450,7 +448,7 @@ func withUploadAttempt(t *testing.T, server *fixtureServer, cfg config.SpeedTest
 		network := newFixtureNetwork(t, server)
 		runner := NewSpeedtestNetRunner(cfg, &memoryServerCatalogueStore{})
 		network.install(runner)
-		run(t, runner.newAttempt(&st.Server{ID: server.id, URL: "http://" + server.host() + "/speedtest/upload.php"}, false))
+		run(t, runner.newAttempt(&st.Server{ID: server.id, URL: "http://" + server.host() + "/speedtest/upload.php"}, silentProgress()))
 		time.Sleep(libraryWorkerExitDelay)
 	})
 }
@@ -649,7 +647,7 @@ func TestOnlyMeasurementConnectionsDropUnsentData(t *testing.T) {
 		client  *speedtestNetClient
 		readErr error
 	}{
-		{"measurement", runner.newAttempt(&st.Server{}, false).client, syscall.ECONNRESET},
+		{"measurement", runner.newAttempt(&st.Server{}, silentProgress()).client, syscall.ECONNRESET},
 		{"discovery", newSpeedtestNetClient(1, nil), nil},
 	}
 	for _, tt := range tests {
@@ -826,7 +824,7 @@ func TestSpeedtestLibraryLeavesTheDefaultClientAlone(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	runner := NewSpeedtestNetRunner(config.SpeedTestConfig{}, &memoryServerCatalogueStore{})
-	runner.newAttempt(&st.Server{}, false)
+	runner.newAttempt(&st.Server{}, silentProgress())
 	assert.Nil(t, http.DefaultClient.Transport)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

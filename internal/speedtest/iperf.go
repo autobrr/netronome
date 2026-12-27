@@ -36,9 +36,7 @@ type iperfEndData struct {
 }
 
 type IperfRunner struct {
-	config           config.IperfConfig
-	progressCallback func(types.SpeedUpdate)
-	pingResult       *PingResult
+	config config.IperfConfig
 }
 
 func NewIperfRunner(cfg config.IperfConfig) *IperfRunner {
@@ -47,19 +45,13 @@ func NewIperfRunner(cfg config.IperfConfig) *IperfRunner {
 	}
 }
 
-func (r *IperfRunner) SetProgressCallback(callback func(types.SpeedUpdate)) {
-	r.progressCallback = callback
-}
-
-func (r *IperfRunner) SetPingResult(pingResult *PingResult) {
-	r.pingResult = pingResult
-}
-
 func (r *IperfRunner) GetServers() ([]ServerResponse, error) {
 	return []ServerResponse{}, nil
 }
 
-func (r *IperfRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Result, error) {
+func (r *IperfRunner) RunTest(
+	ctx context.Context, opts *types.TestOptions, ping *PingResult, report func(types.SpeedUpdate),
+) (*Result, error) {
 	if opts.ServerHost == "" {
 		return nil, fmt.Errorf("server host is required for iperf3 test")
 	}
@@ -76,8 +68,8 @@ func (r *IperfRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Re
 	var latency string = "0ms"
 
 	// Use ping results if available
-	if r.pingResult != nil {
-		latency = r.pingResult.FormatLatency()
+	if ping != nil {
+		latency = ping.FormatLatency()
 	}
 
 	if opts.EnableDownload {
@@ -85,7 +77,7 @@ func (r *IperfRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Re
 		downloadOpts.EnableDownload = true
 		downloadOpts.EnableUpload = false
 
-		downloadResult, err := r.runSingleIperfTest(ctx, &downloadOpts)
+		downloadResult, err := r.runSingleIperfTest(ctx, &downloadOpts, report)
 		if err != nil {
 			return nil, fmt.Errorf("download test failed: %w", err)
 		}
@@ -102,7 +94,7 @@ func (r *IperfRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Re
 		uploadOpts.EnableDownload = false
 		uploadOpts.EnableUpload = true
 
-		uploadResult, err := r.runSingleIperfTest(ctx, &uploadOpts)
+		uploadResult, err := r.runSingleIperfTest(ctx, &uploadOpts, report)
 		if err != nil {
 			return nil, fmt.Errorf("upload test failed: %w", err)
 		}
@@ -138,7 +130,9 @@ func (r *IperfRunner) RunTest(ctx context.Context, opts *types.TestOptions) (*Re
 }
 
 // runSingleIperfTest executes a single iperf3 test (download OR upload)
-func (r *IperfRunner) runSingleIperfTest(ctx context.Context, opts *types.TestOptions) (*types.SpeedTestResult, error) {
+func (r *IperfRunner) runSingleIperfTest(
+	ctx context.Context, opts *types.TestOptions, report func(types.SpeedUpdate),
+) (*types.SpeedTestResult, error) {
 	if opts.ServerHost == "" {
 		return nil, fmt.Errorf("server host is required for iperf3 test")
 	}
@@ -172,16 +166,11 @@ func (r *IperfRunner) runSingleIperfTest(ctx context.Context, opts *types.TestOp
 	}
 
 	// Send initial status
-	if r.progressCallback != nil {
-		r.progressCallback(types.SpeedUpdate{
-			Type:       testType,
-			ServerName: serverName,
-			Speed:      0,
-			Progress:   0,
-			IsComplete: false,
-			TestType:   "iperf3",
-		})
-	}
+	report(types.SpeedUpdate{
+		Type:       testType,
+		ServerName: serverName,
+		TestType:   "iperf3",
+	})
 
 	// Check if iperf3 is installed
 	if _, err := exec.LookPath("iperf3"); err != nil {
@@ -284,13 +273,12 @@ func (r *IperfRunner) runSingleIperfTest(ctx context.Context, opts *types.TestOp
 						Str("event", streamData.Event).
 						Msg("iperf3 streaming progress update")
 
-					if progress > 0 && r.progressCallback != nil {
-						r.progressCallback(types.SpeedUpdate{
+					if progress > 0 {
+						report(types.SpeedUpdate{
 							Type:       testType,
 							ServerName: serverName,
 							Speed:      currentSpeed,
 							Progress:   progress,
-							IsComplete: false,
 							TestType:   "iperf3",
 						})
 						lastUpdate.Store(now)
@@ -326,16 +314,13 @@ func (r *IperfRunner) runSingleIperfTest(ctx context.Context, opts *types.TestOp
 	}
 
 	// Send final update
-	if r.progressCallback != nil {
-		r.progressCallback(types.SpeedUpdate{
-			Type:       testType,
-			ServerName: serverName,
-			Speed:      speedMbps,
-			Progress:   100.0,
-			IsComplete: true,
-			TestType:   "iperf3",
-		})
-	}
+	report(types.SpeedUpdate{
+		Type:       testType,
+		ServerName: serverName,
+		Speed:      speedMbps,
+		Progress:   100.0,
+		TestType:   "iperf3",
+	})
 
 	return &types.SpeedTestResult{
 		ServerName: serverName,

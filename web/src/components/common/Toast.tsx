@@ -20,6 +20,7 @@ interface ToastOptions {
     onClick: () => void;
   };
   duration?: number;
+  className?: string;
 }
 
 const toastIcons = {
@@ -43,6 +44,7 @@ export const showToast = (
         icon,
         description: options?.description,
         action: options?.action,
+        className: options?.className,
         duration: options?.duration ?? 4000,
       });
       break;
@@ -51,6 +53,7 @@ export const showToast = (
         icon,
         description: options?.description,
         action: options?.action,
+        className: options?.className,
         duration: options?.duration ?? 6000,
       });
       break;
@@ -59,6 +62,7 @@ export const showToast = (
         icon,
         description: options?.description,
         action: options?.action,
+        className: options?.className,
         duration: options?.duration ?? 5000,
       });
       break;
@@ -68,6 +72,7 @@ export const showToast = (
         icon,
         description: options?.description,
         action: options?.action,
+        className: options?.className,
         duration: options?.duration ?? 4000,
       });
   }
