@@ -133,7 +133,7 @@ func (p *proxy) testServer(w http.ResponseWriter, r *http.Request) {
 	// pace waits until the bytes so far are due, so that a late timer does not slow the whole transfer.
 	pace := func(n int) {
 		sent += n
-		time.Sleep(time.Until(start.Add(time.Second * time.Duration(sent) / time.Duration(p.bytesPerSecond))))
+		time.Sleep(time.Until(start.Add(time.Duration(float64(sent) / float64(p.bytesPerSecond) * float64(time.Second)))))
 	}
 	switch {
 	case r.Method == http.MethodPost && p.fails[r.Host]:
