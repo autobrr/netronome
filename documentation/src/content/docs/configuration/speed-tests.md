@@ -54,7 +54,7 @@ The server list shows the Speedtest.net servers, nearest first. Netronome keeps 
 
 If you select a speed test server, Netronome uses only that server.
 
-If you do not select a server, Netronome sends a short ping to each server in the list. In a schedule, "Closest server (auto)" tells Netronome to select the server.
+If you do not select a server, Netronome sends a short ping to each server in the list. An HTTP error response does not count as an answer. In a schedule, "Closest server (auto)" tells Netronome to select the server.
 
 Netronome finds the nearest server that answers. It compares that server with all other servers that answer and are at most 5 kilometers farther away. Netronome selects the server with the lowest latency in this group.
 

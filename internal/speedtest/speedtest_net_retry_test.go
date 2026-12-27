@@ -237,6 +237,9 @@ func TestAutomaticSelectionOrder(t *testing.T) {
 	unreachable := func(id string, distance float64) *fixtureServer {
 		return &fixtureServer{id: id, sponsor: "Server " + id, distance: distance, refused: true}
 	}
+	rejected := func(id string, distance float64) *fixtureServer {
+		return brokenServer(id, "Server "+id, distance, "error page")
+	}
 	tests := []struct {
 		name      string
 		servers   []*fixtureServer
@@ -255,6 +258,8 @@ func TestAutomaticSelectionOrder(t *testing.T) {
 		{"every probe missed", []*fixtureServer{missDiscovery(healthy("1", 7)), missDiscovery(healthy("2", 8))}, []string{"1"}, false},
 		{"every probe missed, nearest fails", []*fixtureServer{missDiscovery(broken("1", 7)), missDiscovery(healthy("2", 8)), missDiscovery(healthy("3", 9))}, []string{"1", "2"}, false},
 		{"retry on a server that missed its probe", []*fixtureServer{broken("1", 7), missDiscovery(healthy("2", 3))}, []string{"1", "2"}, false},
+		{"nearer servers answered with an HTTP error", []*fixtureServer{rejected("1", 1), rejected("2", 2), healthy("3", 200)}, []string{"3"}, false},
+		{"fast HTTP error within 5 km", []*fixtureServer{rejected("1", 2), delayed(healthy("2", 1), slow)}, []string{"2"}, false},
 		{"both unreachable", []*fixtureServer{unreachable("1", 7), unreachable("2", 8)}, nil, true},
 	}
 	for _, tt := range tests {

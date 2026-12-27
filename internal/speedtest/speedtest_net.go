@@ -36,7 +36,8 @@ const (
 	serverCatalogueCoordinatePrefix = "location:"
 	sourceKeyLocal                  = "local"
 	sourceKeyGlobal                 = "global"
-	speedtestServerListURL          = "https://www.speedtest.net/api/js/servers"
+	speedtestNetHost                = "www.speedtest.net"
+	speedtestServerListURL          = "https://" + speedtestNetHost + "/api/js/servers"
 	// serverListAttempts limits the requests for one server list when Speedtest.net returns 429.
 	serverListAttempts = 4
 	// nearestServerLimit is how many retained servers the local and coordinate
@@ -189,7 +190,7 @@ func (r *SpeedtestNetRunner) candidateServers(ctx context.Context, opts *types.T
 	}
 	client := newSpeedtestNetClient(r.config.Connections, r.configureTransport)
 	defer client.transport.CloseIdleConnections()
-	client.http.Transport = cancelRequestsWith(ctx, client.http.Transport)
+	client.http.Transport = cancelRequestsWith(ctx, rejectFailedProbes(client.http.Transport))
 
 	candidates, err := r.listServers(ctx, client.Speedtest)
 	if err != nil {
@@ -211,6 +212,16 @@ func (r *SpeedtestNetRunner) candidateServers(ctx context.Context, opts *types.T
 	}
 	r.fillFromRetainedServers(ctx, candidates)
 	return candidates, nil
+}
+
+func rejectFailedProbes(next http.RoundTripper) http.RoundTripper {
+	probes := &measurementTransport{next: next}
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == speedtestNetHost {
+			return next.RoundTrip(req)
+		}
+		return probes.RoundTrip(req)
+	})
 }
 
 func requestedServer(ctx context.Context, client *st.Speedtest, listed st.Servers, ids []string) *st.Server {
