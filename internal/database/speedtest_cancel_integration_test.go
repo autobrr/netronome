@@ -240,3 +240,71 @@ func TestSaveReturnsWhilePostgreSQLWithholdsItsReply(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitIsFinalOnceSent(t *testing.T) {
+	if os.Getenv("SKIP_POSTGRES_TESTS") != "" {
+		t.Skip("needs PostgreSQL")
+	}
+	for _, end := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(end.Error(), func(t *testing.T) {
+			td := SetupTestDatabase(t, config.Postgres)
+			t.Cleanup(func() { _ = td.Close() })
+			releaseCommit := holdCommits(t, td.DB)
+
+			ctx := endableContext{done: make(chan struct{}), err: end}
+			type outcome struct {
+				result *types.SpeedTestResult
+				err    error
+			}
+			saved := make(chan outcome, 1)
+			go func() {
+				result, err := td.Service.SaveSpeedTest(ctx, types.SpeedTestResult{ServerName: "a", ServerID: "1", TestType: "speedtest"})
+				saved <- outcome{result, err}
+			}()
+			require.Eventually(t, func() bool {
+				var waiting int
+				err := td.DB.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting)
+				return err == nil && waiting == 1
+			}, 10*time.Second, 5*time.Millisecond, "PostgreSQL works on the commit")
+			close(ctx.done)
+			select {
+			case early := <-saved:
+				require.Fail(t, "the caller ended a commit in flight", "%v", early.err)
+			case <-time.After(500 * time.Millisecond):
+			}
+
+			releaseCommit()
+			select {
+			case committed := <-saved:
+				require.NoError(t, committed.err)
+				page, err := td.Service.GetSpeedTests(t.Context(), "all", 1, 10)
+				require.NoError(t, err)
+				require.Len(t, page.Data, 1)
+				assert.Equal(t, committed.result.ID, page.Data[0].ID)
+			case <-time.After(5 * time.Second):
+				require.Fail(t, "the commit never ended")
+			}
+		})
+	}
+}
+
+func holdCommits(t *testing.T, db *sql.DB) (release func()) {
+	t.Helper()
+	exec := func(statement string) {
+		_, err := db.ExecContext(context.WithoutCancel(t.Context()), statement)
+		require.NoError(t, err)
+	}
+	exec(`CREATE FUNCTION wait_at_commit() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN PERFORM pg_advisory_xact_lock(394); RETURN NULL; END $$`)
+	t.Cleanup(func() { exec("DROP FUNCTION wait_at_commit CASCADE") })
+	exec(`CREATE CONSTRAINT TRIGGER wait_at_commit AFTER INSERT ON speed_tests
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION wait_at_commit()`)
+
+	holder, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = holder.ExecContext(t.Context(), "SELECT pg_advisory_xact_lock(394)")
+	require.NoError(t, err)
+	release = sync.OnceFunc(func() { _ = holder.Rollback() })
+	t.Cleanup(release)
+	return release
+}

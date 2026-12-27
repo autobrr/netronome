@@ -226,7 +226,7 @@ func (a *speedtestNetAttempt) run(ctx context.Context, opts *types.TestOptions) 
 }
 
 func (a *speedtestNetAttempt) report(ctx context.Context, update types.SpeedUpdate) {
-	if ctx.Err() == nil {
+	if endError(ctx) == nil {
 		a.progress(update)
 	}
 }

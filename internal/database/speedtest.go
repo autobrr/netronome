@@ -213,13 +213,17 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	if err != nil {
 		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
-	tx, id, err := s.insertUntilDone(ctx, sqlStr, args)
+	uncommitted, abandon := context.WithCancel(context.WithoutCancel(ctx))
+	defer abandon()
+	detachFromCaller := context.AfterFunc(ctx, abandon)
+	tx, id, err := s.insertUntilDone(ctx, uncommitted, sqlStr, args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save speed test: %w", err)
 	}
-	if deadline, limited := ctx.Deadline(); limited && !time.Now().Before(deadline) {
-		go func() { _ = tx.Rollback() }()
-		return nil, fmt.Errorf("failed to commit speed test: %w", context.DeadlineExceeded)
+	deadline, limited := ctx.Deadline()
+	expired := limited && !time.Now().Before(deadline)
+	if expired || !detachFromCaller() {
+		return nil, fmt.Errorf("failed to commit speed test: %w", cmp.Or(ctx.Err(), context.DeadlineExceeded))
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit speed test: %w", err)
@@ -228,8 +232,8 @@ func (s *service) SaveSpeedTest(ctx context.Context, result types.SpeedTestResul
 	return &result, nil
 }
 
-// lib/pq waits for a reply even after ctx ends. database/sql rolls back a transaction that is left behind.
-func (s *service) insertUntilDone(ctx context.Context, query string, args []any) (*sql.Tx, int64, error) {
+// lib/pq waits for a reply even after its context ends. The end of uncommitted rolls back what is left behind.
+func (s *service) insertUntilDone(ctx, uncommitted context.Context, query string, args []any) (*sql.Tx, int64, error) {
 	type inserted struct {
 		tx  *sql.Tx
 		id  int64
@@ -237,13 +241,13 @@ func (s *service) insertUntilDone(ctx context.Context, query string, args []any)
 	}
 	reply := make(chan inserted, 1)
 	go func() {
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(uncommitted, nil)
 		if err != nil {
 			reply <- inserted{err: err}
 			return
 		}
 		var id int64
-		if err := tx.QueryRowContext(ctx, query, args...).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(uncommitted, query, args...).Scan(&id); err != nil {
 			_ = tx.Rollback()
 			reply <- inserted{err: err}
 			return
@@ -252,7 +256,7 @@ func (s *service) insertUntilDone(ctx context.Context, query string, args []any)
 	}()
 	select {
 	case row := <-reply:
-		return row.tx, row.id, row.err
+		return row.tx, row.id, cmp.Or(ctx.Err(), row.err)
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
 	}

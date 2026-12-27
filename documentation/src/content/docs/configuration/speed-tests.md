@@ -19,7 +19,7 @@ Netronome sets a fixed limit of 5 minutes for the full Speedtest.net test. This 
 
 Netronome allows up to 30 seconds to find a server and up to 30 seconds for the ping test.
 
-- `speedtest.timeout` (default `30`): The time limit in seconds for the download test, and a separate time limit for the upload test. With the default limit, the full test can take longer than 30 seconds.
+- `speedtest.timeout` (default `30`): This value sets the time limit in seconds. Netronome applies the limit separately to the download test and the upload test. With the default limit, the full test can take longer than 30 seconds.
 
   Each test measures the data transfer for up to 15 seconds.
 
@@ -27,7 +27,7 @@ Netronome allows up to 30 seconds to find a server and up to 30 seconds for the 
 
   If you set the limit below 25 seconds, the test can fail even when the connection works correctly.
 
-- `speedtest.connections` (default `0`): The maximum number of parallel connections for the download test and the upload test.
+- `speedtest.connections` (default `0`): This value sets the maximum number of parallel connections for the download test and the upload test.
 
 Each key also has an environment variable. See [Environment variables](/reference/environment-variables/).
 
@@ -68,7 +68,9 @@ On a slow connection, Netronome can still save a result, for example 0.1 Mbit/s.
 
 Netronome sends one Speed Test Failed event for each failed test. To get an alert, [add a rule](/configuration/notifications/) for this event.
 
-If the client closes the request before the test ends, Netronome cancels the Speedtest.net test. Netronome saves no result and sends no notification.
+If the client closes the request before Netronome starts to save the result, Netronome cancels the Speedtest.net test. Netronome saves no result and sends no notification.
+
+After all measurements, Netronome saves the result. This usually takes milliseconds. If the client closes the request after Netronome saves the result, Netronome keeps the result and sends the notification.
 
 The request can end for these reasons:
 

@@ -313,6 +313,12 @@ func TestPassedDeadlineWinsBeforeItsTimerFires(t *testing.T) {
 	assert.Equal(t, serverFailure, runError(lateTimerContext{time.Now().Add(time.Hour)}, serverFailure))
 	require.ErrorContains(t, phaseError(lateTimerContext{time.Now()}, time.Second, nil), "timed out after 1s")
 	require.NoError(t, phaseError(lateTimerContext{time.Now().Add(time.Hour)}, time.Second, nil))
+
+	var updates []types.SpeedUpdate
+	attempt := &speedtestNetAttempt{progress: func(update types.SpeedUpdate) { updates = append(updates, update) }}
+	attempt.report(lateTimerContext{time.Now()}, types.SpeedUpdate{Type: "late"})
+	attempt.report(lateTimerContext{time.Now().Add(time.Hour)}, types.SpeedUpdate{Type: "in time"})
+	assert.Equal(t, []types.SpeedUpdate{{Type: "in time"}}, updates)
 }
 
 func TestDiscoveryFailureIsReportedOnce(t *testing.T) {
