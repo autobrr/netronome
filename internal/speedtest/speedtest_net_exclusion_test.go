@@ -499,7 +499,6 @@ func (f *serviceFixture) saveEarlierResult(t *testing.T) int64 {
 }
 
 func TestRepeatedRunsAvoidABrokenServer(t *testing.T) {
-	t.Parallel()
 	withServiceFixture(t, fixtureConfig(), brokenPoitiersAndHostinger(), func(t *testing.T, fixture *serviceFixture) {
 		attempts := recordAttempts(fixture.network)
 		started := time.Now()
@@ -531,7 +530,6 @@ func TestRepeatedRunsAvoidABrokenServer(t *testing.T) {
 }
 
 func TestRepeatedRunsWithOnlyBrokenServers(t *testing.T) {
-	t.Parallel()
 	servers := []*fixtureServer{
 		rejectingUploads(firstServerID, "ORANGE FRANCE", 1),
 		rejectingUploads(secondServerID, "Hostinger", 200),
